@@ -126,19 +126,26 @@ def fix_journal_wikitext(api_url: str, page_titles: List[str], session, csrf_tok
             journal_wikitext_org = journal_wikitext
             journal_json = extract_journal_fields_from_wikitext(journal_wikitext)
             logger.debug(f"""Journal Page {page_title}: Json: {journal_json} journal_wikitext: {journal_wikitext}""")
+            # replace }} with }}\n to fix template formatting
+            # journal_wikitext = journal_wikitext.replace("}}", "\n}}")
             acronym = journal_json.get("Acronym", None)
             # fix acronym
             if acronym is None:
                 acronym = page_title
                 journal_wikitext, changed, old_tpl = set_multiple_params_in_template(journal_wikitext, {"Acronym": acronym}, "Journal", False)
-                        
+            logger.debug(f"Journal Page {page_title}: Acronym: {acronym} journal_wikitext: {journal_wikitext}")
+            # fix homepage
             journal_wikitext = normalize_homepage(journal_wikitext)
+            logger.debug(f"Journal Page {page_title}: Homepage normalized journal_wikitext: {journal_wikitext}")
             # transfrom values for keys
             journal_wikitext = transform_journal_values(journal_wikitext)
+            logger.debug(f"Journal Page {page_title}: Values transformed journal_wikitext: {journal_wikitext}")
             # transform wiki categories to title case and remove quotes from category names
             journal_wikitext = convert_wiki_categories(journal_wikitext)
+            logger.debug(f"Journal Page {page_title}: Wiki categories converted journal_wikitext: {journal_wikitext}")
             # fix journal_wikitext template order
             journal_wikitext = reorder_template_keys(journal_wikitext, "Journal")
+            logger.debug(f"Journal Page {page_title}: Template keys reordered journal_wikitext: {journal_wikitext}")
             summary = f"Cleaned {page_title} with new text {journal_wikitext}"
             if journal_wikitext != journal_wikitext_org:
                 res = edit_page(api_url, page_title, journal_wikitext, csrf_token, session, summary, dry_run)
@@ -207,7 +214,7 @@ def preprocessing_openresearch_journal(
     
     
     # fix journal wikitext
-    fix_journal_wikitext(api_url, page_titles[0:3], session, csrf_token, llm_api_key, dry_run, logger)
+    fix_journal_wikitext(api_url, page_titles, session, csrf_token, llm_api_key, dry_run, logger)
     
     # fix journal wikitext using LLM if llm_api_key is provided
     # fix_journal_wikitext_using_llm(api_url, page_titles, session, csrf_token, llm_api_key, dry_run, logger)

@@ -30,7 +30,7 @@ COMMON_FORMATS = [
     "%d-%m-%y", "%m/%d/%y", "%y-%m-%d",
 ]
 
-EVENT_TEMPLATE_ORDER = [
+EVENT_TEMPLATE_ORDER: List[str] = [
     "Acronym",
     "Title",
     "Ordinal",
@@ -66,7 +66,7 @@ EVENT_TEMPLATE_ORDER = [
     "Has tutorial chair",
     "Has demo chair",
     "Has PC member",
-    "Has Keynote speaker",
+    "Has keynote speaker",
     "Attendance fee currency",
     "On site regular",
     "Early bird regular",
@@ -99,13 +99,13 @@ Event_KEYS_TO_TRANSFORM: List[str] = [
     "Has tutorial chair",
     "Has demo chair",
     "Has PC member",
-    "Has Keynote speaker",
+    "Has keynote speaker",
     "City",
     "State",
     "Country"
 ]
 
-EVENT_SERIES_TEMPLATE_ORDER = [
+EVENT_SERIES_TEMPLATE_ORDER: List[str] = [
     "Acronym",
     "Title",
     "Has twitter account",
@@ -151,14 +151,14 @@ EventSeries_KEYS_TO_TRANSFORM: List[str] = [
     "organizer"
 ]
 
-Journal_TEMPLATE_ORDER = [
+Journal_TEMPLATE_ORDER: List[str] = [
     "Acronym",
     "Title",
     "Field",
     "Logo",
     "Has issn",
     "Has editor",
-    "Has publisher"
+    "Has publisher",
     "Homepage",
     "Has frequency"
 ]
@@ -357,10 +357,10 @@ def extract_eventSeries_fields_from_wikitext(text: str) -> Dict[str, Optional[st
 def extract_journal_fields_from_wikitext(text: str) -> Dict[str, Optional[str]]:
     """
     Parse a MediaWiki Event template block and return a dict with keys:
-    'Series', 'Title', 'Field'. Values are strings or None if missing.
+    'Acronym', 'Title', 'Field'. Values are strings or None if missing.
     """
-    # Find the first {{Event ... }} block (non-greedy)
-    m = re.search(r"\{\{\s*Event\b(.*?)\}\}", text, re.DOTALL | re.IGNORECASE)
+    # Find the first {{Journal ... }} block (non-greedy)
+    m = re.search(r"\{\{\s*Journal\b(.*?)\}\}", text, re.DOTALL | re.IGNORECASE)
     if not m:
         return {"Title": None, "Field": None, 
                 'Acronym': None}
@@ -795,8 +795,11 @@ def normalize_homepage(text: str) -> str:
 def _normalize_key_case(k: str) -> str:
     return re.sub(r'\s+', ' ', k.strip()).casefold()
 
-def _find_event_block_bounds(text: str):
-    start = text.find("{{Event")
+def _find_template_block_bounds(text: str, template_name: str) -> Tuple[Optional[int], Optional[int]]:
+    # Find the first occurrence of the template start
+    start_pattern = re.compile(r"\{\{\s*" + re.escape(template_name) + r"\b", re.IGNORECASE)
+    start_match = start_pattern.search(text)
+    start = start_match.start() if start_match else -1
     if start == -1:
         return None, None
     i = start
@@ -830,11 +833,9 @@ def reorder_template_keys(text: str, template_name:str="Event") -> str:
         
     CANONICAL_MAP = { _normalize_key_case(k): k for k in TEMPLATE_ORDER }
     KV_LINE_RE = re.compile(r'^\s*\|\s*(.+)$')
-    
-    start, end = _find_event_block_bounds(text)
+    start, end = _find_template_block_bounds(text, template_name)
     if start is None or end is None:
         return text
-
     before = text[:start]
     block = text[start:end]  # opening {{Event ... and closing }}
     after = text[end:]
@@ -844,7 +845,6 @@ def reorder_template_keys(text: str, template_name:str="Event") -> str:
 
     parsed = OrderedDict()
     unknown_original_keys = {}
-
     for raw in lines:
         m = KV_LINE_RE.match(raw)
         if not m:
@@ -867,25 +867,20 @@ def reorder_template_keys(text: str, template_name:str="Event") -> str:
         else:
             clean_key = re.sub(r'\s+', ' ', key.strip())
             unknown_original_keys[clean_key] = val
-
     # build ordered list
     ordered_items = []
     for key in TEMPLATE_ORDER:
         if key in parsed:
             ordered_items.append((key, parsed.pop(key)))
-
     for key in list(parsed.keys()):
         ordered_items.append((key, parsed[key]))
-
     for key in sorted(unknown_original_keys.keys(), key=lambda s: s.casefold()):
         ordered_items.append((key, unknown_original_keys[key]))
-
     lines_out = [start_token]
     for k, v in ordered_items:
         lines_out.append(f"|{k}={v}")
     lines_out.append("}}")
     new_block = "\n".join(lines_out)
-
     return before + new_block + after
 
 def replace_twitter_with_x(text: str) -> str:
@@ -1166,7 +1161,7 @@ def transform_event_values(text: str) -> str:
             new_val = _strip_trailing_marker(new_val)
             out_lines.append(f"{prefix}{new_val}")
         new_body = "\n".join(out_lines)
-        return header + new_body + footer
+        return header + new_body + '\n' + footer
 
     # Replace only the first EventTest block found
     return block_re.sub(repl, text, count=1)
@@ -1198,7 +1193,7 @@ def transform_eventSeries_values(text: str) -> str:
             new_val = _strip_trailing_marker(new_val)
             out_lines.append(f"{prefix}{new_val}")
         new_body = "\n".join(out_lines)
-        return header + new_body + footer
+        return header + new_body + '\n' + footer
 
     # Replace only the first Event series block found
     return block_re.sub(repl, text, count=1)
@@ -1206,7 +1201,7 @@ def transform_eventSeries_values(text: str) -> str:
 def transform_journal_values(text: str) -> str:
     keys_norm = {k.strip().lower() for k in Journal_KEYS_TO_TRANSFORM}
 
-    # Regex to find the Event block
+    # Regex to find the Journal block
     block_re = re.compile(r'(\{\{Journal\b)(.*?)(\}\})', re.DOTALL | re.IGNORECASE)
 
     def repl(match):
@@ -1230,7 +1225,7 @@ def transform_journal_values(text: str) -> str:
             new_val = _strip_trailing_marker(new_val)
             out_lines.append(f"{prefix}{new_val}")
         new_body = "\n".join(out_lines)
-        return header + new_body + footer
+        return header + new_body + '\n' + footer
 
     # Replace only the first Event series block found
     return block_re.sub(repl, text, count=1)
