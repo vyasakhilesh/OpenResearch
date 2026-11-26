@@ -26,7 +26,7 @@ PROPERTY_TEMPLATES = {
     # "Has location state": ("{{state_data}}", "{{state data}}", "{{Event", "{{event"),
     # "Has location country": ("{{country_data}}", "{{country data}}", "{{Event", "{{event"),
     # "Field": ("{{research_field}}", "{{research_field", "{{research field", "{{Event", "{{event"),
-    # "Has person": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    "Has person": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
     "Advises": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
     "Contact": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
     "Dissertation advisor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
@@ -108,8 +108,19 @@ PROPERTY_TEMPLATES = {
     "Has tutorial instructor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
     "Has workshop chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
     "Has workshop co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    # "Has host organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "Affiliation": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Affiliation": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Dissertation awarded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Employed at": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "FounderOf": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Funded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Has host organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Has organizer": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Has partner organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Has publisher": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Has sub organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Is funded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Member of": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Sub organization of": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event")
 }
 
 
