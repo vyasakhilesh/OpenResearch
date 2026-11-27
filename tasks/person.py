@@ -15,6 +15,7 @@ from tasks.mw_helper import (
     find_template_block,
     set_multiple_params_in_template
 )
+from tasks.utils import title_case_preserve_acronyms
 
 from tasks.llm import call_openrouter_with_prompt
 from prefect import task
@@ -105,11 +106,11 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
                 # Update the person templates in the person wikitext with the extracted persons if the person page exists
                 # otherwise create a new person page and then update the person wikitext
                 for person in llm_output:
-                    first_name = person.get("First name")
-                    last_name = person.get("Last name")
-                    field = person.get("Field")
-                    type = person.get("Type")
-                    affiliation = person.get("Affiliation")
+                    first_name = person.get("First name").title() if person.get("First name") else ""
+                    last_name = person.get("Last name").title() if person.get("Last name") else ""
+                    field = title_case_preserve_acronyms(person.get("Field")) if person.get("Field") else ""
+                    type = person.get("Type").title() if person.get("Type") else ""
+                    affiliation = title_case_preserve_acronyms(person.get("Affiliation")) if person.get("Affiliation") else ""
                     person_wikitext = f"{{{{Person\n|First name={first_name}\n|Last name={last_name}\n"
                     if field:
                         person_wikitext += f"|Field={field}\n"
