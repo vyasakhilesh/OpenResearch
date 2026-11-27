@@ -108,22 +108,22 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
                     first_name = person.get("First name")
                     last_name = person.get("Last name")
                     field = person.get("Field")
-                    type_ = person.get("Type")
+                    type = person.get("Type")
                     affiliation = person.get("Affiliation")
-                    logger.info(f"Extracted person from {page_title}: {first_name} {last_name}, Field: {field}, Type: {type_}, Affiliation: {affiliation}")
+                    person_wikitext = f"{{{{Person\n|First name={first_name}\n|Last name={last_name}\n"
+                    if field:
+                        person_wikitext += f"|Field={field}\n"
+                    if type:
+                        person_wikitext += f"|Type={type}\n"
+                    if affiliation:
+                        person_wikitext += f"|Affiliation={affiliation}\n"
+                    person_wikitext += "}}"                       
+                    logger.info(f"Extracted person from {page_title}: {first_name} {last_name}, Field: {field}, Type: {type}, Affiliation: {affiliation}")
                     if first_name and last_name:
                         person_page_title = f"{first_name} {last_name}"
                         if not page_exists(api_url, person_page_title, session):
                             # create a new person page with the extracted details
                             logger.info(f"Creating new Person page for {first_name} {last_name}")
-                            person_wikitext = f"{{{{Person\n|First name={first_name}\n|Last name={last_name}\n"
-                            if field:
-                                person_wikitext += f"|Field={field}\n"
-                            if type_:
-                                person_wikitext += f"|Type={type_}\n"
-                            if affiliation:
-                                person_wikitext += f"|Affiliation={affiliation}\n"
-                            person_wikitext += "}}"
                             person_wikitext = person_wikitext + "\n" + "{{person_data}}"
                             logger.debug(f"Person wikitext for {person_page_title}: {person_wikitext}")
                             summary = f"Creating new Person page for {first_name} {last_name}"
@@ -137,7 +137,8 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
                             logger.info(f"Person page already exists for {first_name} {last_name}")
                             # update the existing person page with the extracted details if they are missing
                             existing_person_wikitext = get_page_wikitext(api_url, person_page_title, session)
-                            update_fields= {"First name": first_name, "Last name": last_name, "Field": field,  "Type": type_,"Affiliation": affiliation }
+                            # update only key which values are not None or empty
+                            update_fields = {k: v for k, v in person.items() if v is not None and v != ""}        
                             person_wikitext, changed, old_tpl = set_multiple_params_in_template(existing_person_wikitext, update_fields, "Person", False)
                             if "{{person_data}}" not in person_wikitext:
                                 person_wikitext = person_wikitext + "\n" + "{{person_data}}"
@@ -152,15 +153,6 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
                         else:
                             logger.info(f"Person page exists but no Person template found for {first_name} {last_name}")
                             existing_person_wikitext = get_page_wikitext(api_url, person_page_title, session)
-                            # create person template and add it to the existing person page
-                            person_wikitext = f"{{{{Person\n|First name={first_name}\n|Last name={last_name}\n"
-                            if field:
-                                person_wikitext += f"|Field={field}\n"
-                            if type_:
-                                person_wikitext += f"|Type={type_}\n"
-                            if affiliation:
-                                person_wikitext += f"|Affiliation={affiliation}\n"
-                            person_wikitext += "}}"
                             summary = f"Adding Person template to existing page for {first_name} {last_name}"
                             person_wikitext = person_wikitext + "\n" + existing_person_wikitext
                             if "{{person_data}}" not in person_wikitext:

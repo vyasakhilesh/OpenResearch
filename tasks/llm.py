@@ -252,7 +252,7 @@ def clean_scientific_fields(llm_api_key: str, prompt: str) -> Optional[str]:
 
 
 def call_openrouter_with_prompt(llm_api_key: str, prompt: str) -> Optional[str]:
-    resp_json = call_openrouter_task(prompt, llm_api_key)
+    resp_json = call_openrouter_task(prompt, llm_api_key, "deepseek/deepseek-v4.1-flash-1017")
     if not resp_json:
         return None
     text = extract_text_from_response(resp_json)
