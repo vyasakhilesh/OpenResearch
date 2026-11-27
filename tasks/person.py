@@ -26,8 +26,8 @@ import re
 from datetime import datetime
 from time import sleep
 
-# PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "INFO")
-PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "DEBUG")
+PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "INFO")
+# PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "DEBUG")
 
 
 def build_person_prompt(
@@ -124,6 +124,7 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
                             if affiliation:
                                 person_wikitext += f"|Affiliation={affiliation}\n"
                             person_wikitext += "}}"
+                            person_wikitext = person_wikitext + "\n" + "{{person_data}}"
                             logger.debug(f"Person wikitext for {person_page_title}: {person_wikitext}")
                             summary = f"Creating new Person page for {first_name} {last_name}"
                             res = create_page(api_url, person_page_title, person_wikitext, csrf_token, session, summary, dry_run)
@@ -138,14 +139,16 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
                             existing_person_wikitext = get_page_wikitext(api_url, person_page_title, session)
                             update_fields= {"First name": first_name, "Last name": last_name, "Field": field,  "Type": type_,"Affiliation": affiliation }
                             person_wikitext, changed, old_tpl = set_multiple_params_in_template(existing_person_wikitext, update_fields, "Person", False)
+                            if "{{person_data}}" not in person_wikitext:
+                                person_wikitext = person_wikitext + "\n" + "{{person_data}}"
                             logger.debug(f"Updated Person wikitext for {person_page_title}: {person_wikitext}, changed: {changed}, old_tpl: {old_tpl}")
                             summary = f"Updating Person template for {first_name} {last_name}"
                             if person_wikitext != existing_person_wikitext:
-                                res = edit_page(api_url, page_title, person_wikitext, csrf_token, session, summary, dry_run)
+                                res = edit_page(api_url, person_page_title, person_wikitext, csrf_token, session, summary, dry_run)
                                 if res.get('error'):
-                                    logger.error("Edit result for page_title %s: result: %s", page_title, res['error']['code'])
+                                    logger.error("Edit result for person_page_title %s: result: %s", person_page_title, res['error']['code'])
                                 else:
-                                    logger.info(f"successfully edit result for page_title: {page_title}")
+                                    logger.info(f"successfully edit result for person_page_title: {person_page_title}")
                         else:
                             logger.info(f"Person page exists but no Person template found for {first_name} {last_name}")
                             existing_person_wikitext = get_page_wikitext(api_url, person_page_title, session)
@@ -159,14 +162,16 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
                                 person_wikitext += f"|Affiliation={affiliation}\n"
                             person_wikitext += "}}"
                             summary = f"Adding Person template to existing page for {first_name} {last_name}"
-                            new_person_wikitext = person_wikitext + "\n" + existing_person_wikitext
-                            logger.debug(f"Adding Person template to existing page for {person_page_title}: {new_person_wikitext}")
-                            if new_person_wikitext != existing_person_wikitext:
-                                res = edit_page(api_url, person_page_title, new_person_wikitext, csrf_token, session, summary, dry_run)
+                            person_wikitext = person_wikitext + "\n" + existing_person_wikitext
+                            if "{{person_data}}" not in person_wikitext:
+                                person_wikitext = person_wikitext + "\n" + "{{person_data}}"
+                            logger.debug(f"Adding Person template to existing page for {person_page_title}: {person_wikitext}")
+                            if person_wikitext != existing_person_wikitext:
+                                res = edit_page(api_url, person_page_title, person_wikitext, csrf_token, session, summary, dry_run)
                                 if res.get('error'):
-                                    logger.error("Edit result for page_title %s: result: %s", person_page_title, res['error']['code'])
+                                    logger.error("Edit result for person_page_title %s: result: %s", person_page_title, res['error']['code'])
                                 else:
-                                    logger.info(f"successfully edit result for page_title: {person_page_title}")
+                                    logger.info(f"successfully edit result for person_page_title: {person_page_title}")
                             sleep(1)  # sleep for 1 second to avoid hitting rate limits                                                                                               
         except Exception as e:
             logger.error("Get Person Wikitext Exception for %s: %s", page_title, e)
