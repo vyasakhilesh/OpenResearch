@@ -34,7 +34,7 @@ def call_openrouter_task(prompt: str, api_key: str, model: str = "openai/gpt-5.4
     resp = requests.post(OPENROUTER_URL, headers=headers, json=payload, timeout=60)
     logger.debug("OpenRouter response status: %s, content: %s", resp.status_code, resp.text)
     logger.debug("OpenRouter response JSON: %s", resp.json())
-    resp.raise_for_status()
+    # resp.raise_for_status()
     return resp.json()
 
 @task
@@ -252,7 +252,7 @@ def clean_scientific_fields(llm_api_key: str, prompt: str) -> Optional[str]:
 
 
 def call_openrouter_with_prompt(llm_api_key: str, prompt: str) -> Optional[str]:
-    resp_json = call_openrouter_task(prompt, llm_api_key, "deepseek/deepseek-v4.1-flash-1017")
+    resp_json = call_openrouter_task(prompt, llm_api_key)
     if not resp_json:
         return None
     text = extract_text_from_response(resp_json)
