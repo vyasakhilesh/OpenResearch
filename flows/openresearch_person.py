@@ -2,8 +2,8 @@ from prefect import flow
 import os
 from tasks.person import preprocessing_openresearch_persons
 
-#PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "DEBUG")
-PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "INFO")  # Set default logging level to ERROR if not specified
+PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "DEBUG")
+#PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "INFO")  # Set default logging level to ERROR if not specified
 
     
 @flow(name="openresearch_person", description="OpenResearch person tasks for preprocessing, deduplication, and creation of person pages")
@@ -52,7 +52,7 @@ if __name__ == "__main__":
                         USER,
                         PASS,
                         core_all_details_path,
-                        template_name="person",
+                        template_name="Person",
                         llm_api_key=os.environ.get("OPENROUTER_API_KEY"),
                         dry_run=False,
                         )

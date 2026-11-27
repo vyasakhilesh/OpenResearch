@@ -51,14 +51,16 @@ Output requirements::
   - Last name must be the family name of the person, e.g. Hurson
   - Field must be the Field value of the event in the given text, identical for every person and separated by semicolons. If the text has no Field value, use the primary scientific fields of the event. e.g. Data management and data science; Machine learning; Artificial intelligence
   - Type must be the occupation or academic position of the person, e.g. Professor, Assistant Professor, PhD Student, Student, Researcher, PostDoc, Senior Researcher. Include it only if the text states it.
-  - Affiliation must be the organisation name followed by its location (country as given in the text), separated by a space and with no comma anywhere in the value, e.g. Universität Leipzig Germany
+  - Affiliation must be the valid organisation name followed by its location (country as given in the text), separated by a space and with no comma anywhere in the value, e.g. Universität Leipzig Germany
   - Remove commas inside organisation names as well, e.g. University of California Irvine USA
+  - Ignore the Affiliation if organisation name if only a city, state or country, e.g. "Germany", "Lower Saxony" or "Berlin Germany" or "USA" or "New York USA".
 
   Example output::
 {{Person
 |First name=Leonard
 |Last name=Barolli
-|Field=Computer Networking
+|Type=Professor
+|Field=Computer Networking; Wireless Sensor Networks; Mobile Computing
 |Affiliation=Fukuoka Institute of Technology Japan
 }}
 
@@ -92,7 +94,6 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
         try:
             # Event
             event_wikitext = get_page_wikitext(api_url, page_title, session)
-            event_wikitext_org = event_wikitext
             logger.debug(f"""Event Page {page_title}: event_wikitext: {event_wikitext}""")
             
             # use LLM to fix separate the fields using semicolons
@@ -109,6 +110,7 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
                     field = person.get("Field")
                     type_ = person.get("Type")
                     affiliation = person.get("Affiliation")
+                    logger.info(f"Extracted person from {page_title}: {first_name} {last_name}, Field: {field}, Type: {type_}, Affiliation: {affiliation}")
                     if first_name and last_name:
                         person_page_title = f"{first_name} {last_name}"
                         if not page_exists(api_url, person_page_title, session):
@@ -124,12 +126,11 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
                             person_wikitext += "}}"
                             logger.debug(f"Person wikitext for {person_page_title}: {person_wikitext}")
                             summary = f"Creating new Person page for {first_name} {last_name}"
-                            """
                             res = create_page(api_url, person_page_title, person_wikitext, csrf_token, session, summary, dry_run)
                             if res.get('error'):
                                 logger.error("Create result for page_title %s: result: %s", person_page_title, res['error']['code'])
                             else:
-                                logger.info(f"Successfully created Person page for {first_name} {last_name}")"""
+                                logger.info(f"Successfully created Person page for {first_name} {last_name}")
                         elif find_template_block(get_page_wikitext(api_url, person_page_title, session), "Person"):
                             # if Person template found in the person page, update the existing person page with the extracted details if they are missing
                             logger.info(f"Person page already exists for {first_name} {last_name}")
@@ -139,13 +140,12 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
                             person_wikitext, changed, old_tpl = set_multiple_params_in_template(existing_person_wikitext, update_fields, "Person", False)
                             logger.debug(f"Updated Person wikitext for {person_page_title}: {person_wikitext}, changed: {changed}, old_tpl: {old_tpl}")
                             summary = f"Updating Person template for {first_name} {last_name}"
-                            """
                             if person_wikitext != existing_person_wikitext:
                                 res = edit_page(api_url, page_title, person_wikitext, csrf_token, session, summary, dry_run)
                                 if res.get('error'):
                                     logger.error("Edit result for page_title %s: result: %s", page_title, res['error']['code'])
                                 else:
-                                    logger.info(f"successfully edit result for page_title: {page_title}")"""
+                                    logger.info(f"successfully edit result for page_title: {page_title}")
                         else:
                             logger.info(f"Person page exists but no Person template found for {first_name} {last_name}")
                             existing_person_wikitext = get_page_wikitext(api_url, person_page_title, session)
@@ -161,13 +161,13 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
                             summary = f"Adding Person template to existing page for {first_name} {last_name}"
                             new_person_wikitext = person_wikitext + "\n" + existing_person_wikitext
                             logger.debug(f"Adding Person template to existing page for {person_page_title}: {new_person_wikitext}")
-                            """
                             if new_person_wikitext != existing_person_wikitext:
                                 res = edit_page(api_url, person_page_title, new_person_wikitext, csrf_token, session, summary, dry_run)
                                 if res.get('error'):
                                     logger.error("Edit result for page_title %s: result: %s", person_page_title, res['error']['code'])
                                 else:
-                                    logger.info(f"successfully edit result for page_title: {person_page_title}")"""                                                                                               
+                                    logger.info(f"successfully edit result for page_title: {person_page_title}")
+                            sleep(1)  # sleep for 1 second to avoid hitting rate limits                                                                                               
         except Exception as e:
             logger.error("Get Person Wikitext Exception for %s: %s", page_title, e)
             continue
@@ -194,6 +194,8 @@ def preprocessing_openresearch_persons(
         
     # 1. collect pages
     page_titles = []
+    # todo for template_name 
+    template_name = "Event"  # Assuming the template name is "Event"
     for members in get_event_members(api_url, session, f"Category:{template_name}"):
         event_list = get_event_members(api_url, session, members)
         page_titles.extend(event_list)
