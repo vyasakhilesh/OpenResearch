@@ -110,7 +110,11 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
             # use LLM to fix separate the fields using semicolons
             if llm_api_key and event_wikitext:
                 prompt = build_person_prompt(event_wikitext)
-                llm_output = call_openrouter_with_prompt(llm_api_key, prompt)
+                # max_output_tokens lenght is based on expected number of persons in the prompt or prompt length, here we set it to 1000 for safety
+                # calculate max_output_tokens based on the number of persons expected in the event_wikitext
+                num_persons = len(re.findall(r"\b(has program chair|has general chair|has committee chair|has keynote speaker|has workshop chair|has OC member|has PC member|has local chair)\b", event_wikitext, flags=re.IGNORECASE))
+                max_output_tokens = min(200 + num_persons * 100, 4000)  # 200 tokens for prompt, 100 tokens per person, max 4000 tokens
+                llm_output = call_openrouter_with_prompt(llm_api_key, prompt, "openai/gpt-6-luna", max_output_tokens)
                 llm_output = parse_person_output(llm_output) if llm_output else []
                 logger.debug(f"LLM output for {page_title}: {llm_output}")
                 # Update the person templates in the person wikitext with the extracted persons if the person page exists
