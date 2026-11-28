@@ -67,6 +67,42 @@ def extract_text_from_response(resp_json: dict) -> Optional[str]:
     return None
 
 @task
+def extract_text_from_response_2(resp_json: dict) -> Optional[str]:
+    # Responses API: `output` is a list of items (reasoning, message, tool calls, ...)
+    out = resp_json.get("output")
+    if isinstance(out, list):
+        texts = []
+        for item in out:
+            if not isinstance(item, dict) or item.get("type") != "message":
+                continue                      # skip "reasoning" etc.
+            content = item.get("content")
+            if isinstance(content, list):
+                for c in content:
+                    if (isinstance(c, dict)
+                            and c.get("type") == "output_text"
+                            and isinstance(c.get("text"), str)):
+                        texts.append(c["text"])
+        if texts:
+            return "\n".join(texts).strip()
+
+    # Chat Completions style
+    choices = resp_json.get("choices")
+    if isinstance(choices, list) and choices:
+        choice = choices[0]
+        if isinstance(choice, dict):
+            msg = choice.get("message") or choice.get("delta") or {}
+            if isinstance(msg, dict):
+                content = msg.get("content") or msg.get("text")
+                if isinstance(content, str):
+                    return content.strip()
+
+    for key in ("text", "response", "result"):
+        val = resp_json.get(key)
+        if isinstance(val, str):
+            return val.strip()
+    return None
+
+@task
 def split_template_and_sources(text: str) -> Tuple[Optional[str], List[str]]:
     template_match = re.search(r"(\{Event[\s\S]*?\})", text)
     if not template_match:
@@ -251,10 +287,10 @@ def clean_scientific_fields(llm_api_key: str, prompt: str) -> Optional[str]:
     return text
 
 
-def call_openrouter_with_prompt(llm_api_key: str, prompt: str) -> Optional[str]:
-    resp_json = call_openrouter_task(prompt, llm_api_key)
+def call_openrouter_with_prompt(llm_api_key: str, prompt: str, model: str, max_output_tokens: int) -> Optional[str]:
+    resp_json = call_openrouter_task(prompt, llm_api_key, model=model, max_output_tokens=max_output_tokens)
     if not resp_json:
         return None
-    text = extract_text_from_response(resp_json)
+    text = extract_text_from_response_2(resp_json)
     return text
 
