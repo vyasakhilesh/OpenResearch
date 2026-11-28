@@ -97,6 +97,16 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
             event_wikitext = get_page_wikitext(api_url, page_title, session)
             logger.debug(f"""Event Page {page_title}: event_wikitext: {event_wikitext}""")
             
+            # filter list if any person might be present in the event wikitext
+            if not re.search(r"\b(has program chair|has general chair|has committee chair|has keynote speaker|has workshop chair|has OC member|has PC member|has local chair)\b", 
+                             event_wikitext, flags=re.IGNORECASE):
+                logger.info(f"No person-related keywords found in {page_title}, skipping LLM processing.")
+                continue
+            else:
+                logger.info(f"Person-related keywords found in {page_title}, proceeding with LLM processing.")
+                # Only take the lines that contain person-related keywords for LLM processing
+                event_wikitext = "\n".join([line for line in event_wikitext.split("\n") if re.search(r"\b(has program chair|has general chair|has committee chair|has keynote speaker|has workshop chair|has OC member|has PC member|has local chair)\b", line, flags=re.IGNORECASE)])
+            
             # use LLM to fix separate the fields using semicolons
             if llm_api_key and event_wikitext:
                 prompt = build_person_prompt(event_wikitext)
@@ -165,7 +175,7 @@ def create_person_from_event_wikitext_using_llm(api_url: str, page_titles: List[
                                     logger.error("Edit result for person_page_title %s: result: %s", person_page_title, res['error']['code'])
                                 else:
                                     logger.info(f"successfully edit result for person_page_title: {person_page_title}")
-                            sleep(1)  # sleep for 1 second to avoid hitting rate limits                                                                                               
+                            sleep(2)  # sleep for 2 seconds to avoid hitting rate limits                                                                                               
         except Exception as e:
             logger.error("Get Person Wikitext Exception for %s: %s", page_title, e)
             continue
