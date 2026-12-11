@@ -12,4 +12,5 @@ nohup*
 mediawiki
 data/stats/
 data/geonames/
-data/journals
+data/journals/
+data/taxonomy/
