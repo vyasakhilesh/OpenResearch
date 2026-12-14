@@ -8,6 +8,7 @@ import pandas as pd
 import numpy as np
 import re
 from datetime import datetime
+import json
 from tasks.mw_api import (
     get_category_members,
     get_all_categories,
@@ -92,7 +93,7 @@ def fix_all_categories_wikitext(api_url: str, page_titles: List[str], session, c
             logger.error("Get category Wikitext Exception for %s: %s", page_title_org, e)
             continue
 
-            
+
 def collect_all_categories_iterative(api_url, session, root_category, max_depth=None):
     visited = set()
     result = []
@@ -141,16 +142,19 @@ def preprocessing_openresearch_categories(
         
     # 1. collect all categories under some categories
     # page_titles = collect_all_categories_iterative(api_url, session, "Category:Content")
-    """
-    page_titles = collect_all_categories_iterative(api_url, session, "Category:Science")
-    logger.info(f"Found {len(page_titles)} pages, e.g., {page_titles[0:50]}")
+    # page_titles = collect_all_categories_iterative(api_url, session, "Category:Science")
+    # logger.info(f"Found {len(page_titles)} pages, e.g., {page_titles[0:100]}")
     # fix category wikitext
-    fix_category_wikitext(api_url, page_titles, session, csrf_token, llm_api_key, dry_run, logger)
-    """
+    # fix_category_wikitext(api_url, page_titles, session, csrf_token, llm_api_key, dry_run, logger)
     
     ## fix all categories wikitext
-    page_titles = ['Category:'+title for title in get_all_categories(api_url, session)]
+    """
+    page_titles = ['Category:'+title for title in get_all_categories(api_url, session, "Category:Science")]
     logger.info(f"Found {len(page_titles)} pages, e.g., {page_titles[0:50]}")
     fix_all_categories_wikitext(api_url, page_titles, session, csrf_token, llm_api_key, dry_run, logger)
+    """
+    # fix category hierarchy wikitext based on openalex_parent_map.json
+    page_titles = ['Category:'+title for title in get_all_categories(api_url, session)]
+    logger.info(f"Found {len(page_titles)} pages, e.g., {page_titles[0:50]}")
     
     return True
