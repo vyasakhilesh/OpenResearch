@@ -4,6 +4,7 @@ from tasks.mw_auth import login_and_get_csrf
 from prefect import task
 from typing import List, Dict, Optional
 import os
+import json
 import pandas as pd
 import numpy as np
 import re
@@ -16,6 +17,10 @@ from tasks.mw_api import (
     delete_page,
     page_exists,
 )
+from tasks.utils import (
+    title_case_preserve_acronyms,
+    convert_wiki_categories
+)
  
 PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "INFO")
 # PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "DEBUG")
@@ -25,102 +30,102 @@ PROPERTY_TEMPLATES = {
     # "Has location city": ("{{city_data}}", "{{city data}}", "{{Event", "{{event"),
     # "Has location state": ("{{state_data}}", "{{state data}}", "{{Event", "{{event"),
     # "Has location country": ("{{country_data}}", "{{country data}}", "{{Event", "{{event"),
-    # "Field": ("{{research_field}}", "{{research_field", "{{research field", "{{Event", "{{event"),
-    "Has person": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Advises": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Contact": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Dissertation advisor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Foaf:kows": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has Contributor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has DC chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has EB member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has OC chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has OC member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has PB member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has PC chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has PC member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has SC member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has SRC chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has advisory board member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has advisory chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has advisory committee member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has alumni": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has associate editor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has authors": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has communication chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has conference chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has conference co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has conference committee chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has conference vice-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has coordinator": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has demo chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has developer": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has doctoral consortium chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has doctoral symposium chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has doctorial symposium chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has editor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has finance chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has general co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has guest editor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has head of the local arrangements committee": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has honorary Chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has honorary chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has in-use track chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has industry chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has industry co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has industry research chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has industry track chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has ipc member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has journal chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has keynote speaker": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has leader": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has local arrangements chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has local arrangements committee chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has local chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has local organization committee member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has local organizing chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has metadata chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has organizing chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has organizing committee chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has organizing committee member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has position papers chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has poster chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has poster/demo chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has proceedings chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has program co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has programme chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has publication chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has publicity chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has publicity committee co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has research chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has research liaison chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has research track chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has resource track chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has short papers chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has spc member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has special session chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has steering committee chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has student coordinators": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has technical program chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has track chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has tutorial chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has tutorial co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has tutorial instructor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has workshop chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Has workshop co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    "Affiliation": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    "Dissertation awarded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    "Employed at": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    "FounderOf": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    "Funded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    "Has host organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    "Has organizer": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    "Has partner organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    "Has publisher": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    "Has sub organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    "Is funded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    "Member of": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    "Sub organization of": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event")
+    "Field": ("{{research_field}}", "{{research_field", "{{research field", "{{Event", "{{event"),
+    # "Has person": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Advises": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Contact": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Dissertation advisor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Foaf:kows": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has Contributor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has DC chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has EB member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has OC chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has OC member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has PB member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has PC chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has PC member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has SC member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has SRC chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has advisory board member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has advisory chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has advisory committee member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has alumni": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has associate editor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has authors": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has communication chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has conference chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has conference co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has conference committee chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has conference vice-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has coordinator": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has demo chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has developer": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has doctoral consortium chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has doctoral symposium chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has doctorial symposium chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has editor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has finance chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has general co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has guest editor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has head of the local arrangements committee": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has honorary Chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has honorary chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has in-use track chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has industry chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has industry co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has industry research chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has industry track chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has ipc member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has journal chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has keynote speaker": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has leader": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has local arrangements chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has local arrangements committee chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has local chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has local organization committee member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has local organizing chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has metadata chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has organizing chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has organizing committee chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has organizing committee member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has position papers chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has poster chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has poster/demo chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has proceedings chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has program co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has programme chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has publication chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has publicity chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has publicity committee co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has research chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has research liaison chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has research track chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has resource track chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has short papers chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has spc member": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has special session chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has steering committee chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has student coordinators": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has technical program chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has track chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has tutorial chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has tutorial co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has tutorial instructor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has workshop chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Has workshop co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
+    # "Affiliation": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    # "Dissertation awarded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    # "Employed at": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    # "FounderOf": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    # "Funded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    # "Has host organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    # "Has organizer": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    # "Has partner organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    # "Has publisher": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    # "Has sub organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    # "Is funded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    # "Member of": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    # "Sub organization of": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event")
 }
 
 
@@ -246,6 +251,77 @@ def fix_property_wikitext(
             logger.error("Get property Wikitext Exception for %s: %s", page_title, exc)
             continue
 
+# create, edit and delete Category pages based openalex_fields_hierarchy.json
+def fix_category_fields_hierarchy_wikitext(api_url: str, property_name, hierarchy:Dict[str:str], members: List[str], session, csrf_token: str, llm_api_key: Optional[str], dry_run: bool, logger, template_markers: Optional[tuple] = None):
+    template_markers = template_markers or PROPERTY_TEMPLATES.get(property_name, ("{{property_data}}", "{{property data}}"))
+    page_titles = []
+    for page in members:
+        raw_values = page.get("printouts", {}).get(property_name, [])
+        values = _normalize_property_values(raw_values)
+        if values:
+            logger.debug(f"Values:{values}")
+            # page_titles.append(", ".join(values))
+            page_titles.extend(values)
+        else:
+            logger.warning("No values found for property %s on page %s", property_name, page.get("title", "unknown"))
+    
+    page_titles = list(set(page_titles))
+    logger.info(f"Found {len(page_titles)} pages, e.g., {page_titles[0:50]}")
+    
+    for idx, (key, value) in enumerate(hierarchy.items()):
+        logger.info(f"Processing hierarchy {idx}:{key} -> {value}")
+        try:
+            if 'Category:'+ key in page_titles:
+                logger.info(f"Category {key} already exists, skipping creation.")
+                # edit the existing category page to update its wikitext
+                page_title = 'Category:'+key
+                page_title_org = page_title                               
+                category_wikitext = get_page_wikitext(api_url, page_title, session)
+                category_wikitext_org = category_wikitext
+                page_title = 'Category:' + title_case_preserve_acronyms(page_title.replace('Category:', 'category:').split('category:', 1)[1])
+                # remove any existing parent categories from the wikitext
+                category_wikitext = re.sub(r'\[\[Category:.*?\]\]', '', category_wikitext)
+                if not any(marker in category_wikitext for marker in template_markers):
+                    # add the expected template to the end of the page text
+                    category_wikitext = f"{category_wikitext}\n\n{template_markers[0]}"
+                # add the new parent categories to the wikitext
+                category_wikitext += f'\n[[Category:{value}]]'
+                category_wikitext = convert_wiki_categories(category_wikitext)
+                logger.debug(f"""\nOld page title: {page_title_org}, new page title: {page_title} """)
+                logger.debug(f"""\nOld category_wikitext:\n {category_wikitext_org} \n new category_wikitext:\n {category_wikitext} """)
+                if (category_wikitext != category_wikitext_org) and (page_title == page_title_org):
+                    summary = f"Edited {page_title} with new text {category_wikitext}"
+                    res = edit_page(api_url, page_title, category_wikitext, csrf_token, session, summary, dry_run)
+                    if res.get('error'):
+                        logger.error("Edit result for page_title %s: result: %s", page_title, res['error']['code'])
+                    else:
+                        logger.info(f"successfully edit result for page_title: {page_title}")
+                elif  page_title != page_title_org:
+                    delete_page(api_url, page_title_org, csrf_token, session)
+                    logger.info("Deleted page %s for recreation with cleaned template", page_title_org)
+                    summary = f"Created {page_title} with new text {category_wikitext}"
+                    res = create_page(api_url, page_title, category_wikitext, csrf_token, session, summary, dry_run)
+                    if res.get('error'):
+                            logger.error("Create result for page_title %s: result: %s", page_title, res['error']['code'])
+                    else:
+                            logger.info(f"successfully create result for page_title: {page_title}")
+            else:
+                # create the new category page with the appropriate wikitext
+                page_title = 'Category:'+key
+                page_title = 'Category:' + title_case_preserve_acronyms(page_title.replace('Category:', 'category:').split('category:', 1)[1])
+                category_wikitext = f'{template_markers[0]}\n\n[[Category:{value}]]'
+                category_wikitext = convert_wiki_categories(category_wikitext)
+                logger.debug(f"""\nNew category_wikitext:\n {category_wikitext} """)
+                summary = f"Created {page_title} with new text {category_wikitext}"
+                res = create_page(api_url, page_title, category_wikitext, csrf_token, session, summary, dry_run)
+                if res.get('error'):
+                        logger.error("Create result for page_title %s: result: %s", page_title, res['error']['code'])
+                else:
+                        logger.info(f"successfully create result for page_title: {page_title}")    
+        except Exception as e:
+            logger.error("Get category Wikitext Exception for %s: %s", page_title_org, e)
+            continue
+
 
 @task(name="preprocessing-openresearch-properties", description="preprocessing OpenResearch property pages using core data details")
 def preprocessing_openresearch_properties(
@@ -261,7 +337,8 @@ def preprocessing_openresearch_properties(
     logger = get_run_logger()
     logger.setLevel(PREFECT_LOGGING_LEVEL)
     csrf_token, session = login_and_get_csrf(api_url, username, password)
-    
+
+    """
     for property_name, template_markers in PROPERTY_TEMPLATES.items():
         members = get_property_members(api_url, session, property_name, printouts=[property_name])
         logger.info("Fetched %s pages for property %s; sample: %s", len(members), property_name, members[:10])
@@ -276,7 +353,24 @@ def preprocessing_openresearch_properties(
             logger,
             template_markers=template_markers,
         )
+    """
+
+    # fix category hierarchy wikitext based on openalex_fields_hierarchy.json 
+    taxonomy_data_path = os.environ.get("TAXONOMY_DATA_PATH", "./data/taxonomies/openalex/")
+    parent_map_file = os.path.join(taxonomy_data_path, "openalex/openalex_fields_parent_map.json")
+    # read the parent_map_file
+    with open(parent_map_file, 'r') as f:
+        parent_map = json.load(f)
+        logger.info("Loaded parent_map from %s; sample: %s", parent_map_file, list(parent_map.items())[:10])
     
+    for property_name, template_markers in PROPERTY_TEMPLATES.items():
+        if property_name == "Field":
+            members = get_property_members(api_url, session, property_name, printouts=[property_name])
+            logger.info("Fetched %s pages for property %s; sample: %s", len(members), property_name, members[:10])
+            fix_category_fields_hierarchy_wikitext(api_url, property_name, hierarchy=parent_map, members=members, session=session, csrf_token=csrf_token, 
+                                                   llm_api_key=llm_api_key, dry_run=dry_run, 
+                                                   logger=logger, template_markers=template_markers)
+
     """
     for property_name, template_markers in PROPERTY_TEMPLATES.items():
             members = get_property_members(api_url, session, property_name, printouts=[property_name])
