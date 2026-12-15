@@ -271,14 +271,14 @@ def fix_category_fields_hierarchy_wikitext(api_url: str, property_name, hierarch
     for idx, (key, value) in enumerate(hierarchy.items()):
         logger.info(f"Processing hierarchy {idx}:{key} -> {value}")
         try:
-            if 'Category:'+ key in page_titles:
+            page_title = 'Category:'+key
+            page_title_org = page_title                              
+            page_title = 'Category:' + title_case_preserve_acronyms(page_title.replace('Category:', 'category:').split('category:', 1)[1])
+            if page_title in page_titles or page_exists(api_url, page_title, session):
                 logger.info(f"Category {key} already exists, skipping creation.")
                 # edit the existing category page to update its wikitext
-                page_title = 'Category:'+key
-                page_title_org = page_title                               
                 category_wikitext = get_page_wikitext(api_url, page_title, session)
                 category_wikitext_org = category_wikitext
-                page_title = 'Category:' + title_case_preserve_acronyms(page_title.replace('Category:', 'category:').split('category:', 1)[1])
                 # remove any existing parent categories from the wikitext
                 category_wikitext = re.sub(r'\[\[Category:.*?\]\]', '', category_wikitext)
                 if not any(marker in category_wikitext for marker in template_markers):
@@ -289,35 +289,25 @@ def fix_category_fields_hierarchy_wikitext(api_url: str, property_name, hierarch
                 category_wikitext = convert_wiki_categories(category_wikitext)
                 logger.debug(f"""\nOld page title: {page_title_org}, new page title: {page_title} """)
                 logger.debug(f"""\nOld category_wikitext:\n {category_wikitext_org} \n new category_wikitext:\n {category_wikitext} """)
-                if (category_wikitext != category_wikitext_org) and (page_title == page_title_org):
+                if (category_wikitext != category_wikitext_org):
                     summary = f"Edited {page_title} with new text {category_wikitext}"
                     res = edit_page(api_url, page_title, category_wikitext, csrf_token, session, summary, dry_run)
                     if res.get('error'):
                         logger.error("Edit result for page_title %s: result: %s", page_title, res['error']['code'])
                     else:
                         logger.info(f"successfully edit result for page_title: {page_title}")
-                elif  page_title != page_title_org:
-                    delete_page(api_url, page_title_org, csrf_token, session)
-                    logger.info("Deleted page %s for recreation with cleaned template", page_title_org)
-                    summary = f"Created {page_title} with new text {category_wikitext}"
-                    res = create_page(api_url, page_title, category_wikitext, csrf_token, session, summary, dry_run)
-                    if res.get('error'):
-                            logger.error("Create result for page_title %s: result: %s", page_title, res['error']['code'])
-                    else:
-                            logger.info(f"successfully create result for page_title: {page_title}")
             else:
-                # create the new category page with the appropriate wikitext
-                page_title = 'Category:'+key
-                page_title = 'Category:' + title_case_preserve_acronyms(page_title.replace('Category:', 'category:').split('category:', 1)[1])
                 category_wikitext = f'{template_markers[0]}\n\n[[Category:{value}]]'
                 category_wikitext = convert_wiki_categories(category_wikitext)
                 logger.debug(f"""\nNew category_wikitext:\n {category_wikitext} """)
                 summary = f"Created {page_title} with new text {category_wikitext}"
-                res = create_page(api_url, page_title, category_wikitext, csrf_token, session, summary, dry_run)
-                if res.get('error'):
-                        logger.error("Create result for page_title %s: result: %s", page_title, res['error']['code'])
-                else:
-                        logger.info(f"successfully create result for page_title: {page_title}")    
+                if not page_exists(api_url, page_title, session):
+                    logger.info(f"Creating new category page {page_title} with parent category {value}.")
+                    res = create_page(api_url, page_title, category_wikitext, csrf_token, session, summary, dry_run)
+                    if res.get('error'):
+                            logger.error("Create result for page_title %s: result: %s", page_title, res['error']['code'])
+                    else:
+                            logger.info(f"successfully create result for page_title: {page_title}")    
         except Exception as e:
             logger.error("Get category Wikitext Exception for %s: %s", page_title_org, e)
             continue
