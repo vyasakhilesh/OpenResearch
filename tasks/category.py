@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 import json
 from tasks.mw_api import (
-    get_category_members,
+    get_category_subMembers,
     get_all_categories,
     get_page_wikitext,
     create_page,
@@ -111,8 +111,8 @@ def collect_all_categories_iterative(api_url, session, root_category, max_depth=
             continue
 
         try:
-            subcats = get_category_members(api_url, session, category)
-            subcats = get_category_members(api_url, session, category)
+            subcats = get_category_subMembers(api_url, session, category)
+            subcats = get_category_subMembers(api_url, session, category)
         except Exception:
             # optionally log or handle transient errors; skip on failure
             subcats = []

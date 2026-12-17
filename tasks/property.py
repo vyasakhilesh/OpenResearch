@@ -345,14 +345,14 @@ def preprocessing_openresearch_properties(
         )
     """
 
-    # fix category hierarchy wikitext based on openalex_fields_hierarchy.json 
+    # fix category hierarchy wikitext based on openalex_fields_hierarchy.json
+    """
     taxonomy_data_path = os.environ.get("TAXONOMY_DATA_PATH", "./data/taxonomies/openalex/")
     parent_map_file = os.path.join(taxonomy_data_path, "openalex/openalex_fields_parent_map.json")
     # read the parent_map_file
     with open(parent_map_file, 'r') as f:
         parent_map = json.load(f)
         logger.info("Loaded parent_map from %s; sample: %s", parent_map_file, list(parent_map.items())[:10])
-    
     for property_name, template_markers in PROPERTY_TEMPLATES.items():
         if property_name == "Field":
             members = get_property_members(api_url, session, property_name, printouts=[property_name])
@@ -360,7 +360,7 @@ def preprocessing_openresearch_properties(
             fix_category_fields_hierarchy_wikitext(api_url, property_name, hierarchy=parent_map, members=members, session=session, csrf_token=csrf_token, 
                                                    llm_api_key=llm_api_key, dry_run=dry_run, 
                                                    logger=logger, template_markers=template_markers)
-
+    """
     """
     for property_name, template_markers in PROPERTY_TEMPLATES.items():
             members = get_property_members(api_url, session, property_name, printouts=[property_name])
