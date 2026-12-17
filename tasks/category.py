@@ -12,6 +12,7 @@ import json
 from tasks.mw_api import (
     get_category_subMembers,
     get_all_categories,
+    get_category_members,
     get_page_wikitext,
     create_page,
     edit_page,
@@ -147,8 +148,8 @@ def preprocessing_openresearch_categories(
     # fix category wikitext
     # fix_category_wikitext(api_url, page_titles, session, csrf_token, llm_api_key, dry_run, logger)
     
-    ## fix all categories wikitext
-    page_titles = ['Category:'+title for title in get_all_categories(api_url, session)]
+    ## fix all categories members wikitext
+    page_titles = get_category_members(api_url, session, "Category:Organization")
     logger.info(f"Found {len(page_titles)} pages, e.g., {page_titles[0:50]}")
     # fix_all_categories_wikitext(api_url, page_titles, session, csrf_token, llm_api_key, dry_run, logger)
     
