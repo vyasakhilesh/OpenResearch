@@ -142,19 +142,14 @@ def preprocessing_openresearch_categories(
         
     # 1. collect all categories under some categories
     # page_titles = collect_all_categories_iterative(api_url, session, "Category:Content")
-    # page_titles = collect_all_categories_iterative(api_url, session, "Category:Science")
+    # page_titles = collect_all_categories_iterative(api_url, session, "Category:Organization")
     # logger.info(f"Found {len(page_titles)} pages, e.g., {page_titles[0:100]}")
     # fix category wikitext
     # fix_category_wikitext(api_url, page_titles, session, csrf_token, llm_api_key, dry_run, logger)
     
     ## fix all categories wikitext
-    """
-    page_titles = ['Category:'+title for title in get_all_categories(api_url, session, "Category:Science")]
-    logger.info(f"Found {len(page_titles)} pages, e.g., {page_titles[0:50]}")
-    fix_all_categories_wikitext(api_url, page_titles, session, csrf_token, llm_api_key, dry_run, logger)
-    """
-    # fix category hierarchy wikitext based on openalex_parent_map.json
     page_titles = ['Category:'+title for title in get_all_categories(api_url, session)]
     logger.info(f"Found {len(page_titles)} pages, e.g., {page_titles[0:50]}")
+    # fix_all_categories_wikitext(api_url, page_titles, session, csrf_token, llm_api_key, dry_run, logger)
     
     return True
