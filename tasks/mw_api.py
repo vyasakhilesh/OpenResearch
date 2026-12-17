@@ -60,6 +60,25 @@ def get_category_subMembers(api_url: str, session, category_title: str) -> List[
     return titles
 
 @task
+def get_category_subMembers(api_url: str, session, category_title: str) -> List[str]:
+    params = {"action":"query","list":"categorymembers","cmtitle":category_title, "cmtype":"subcat", "cmlimit":"max","format":"json"}
+    titles: List[str] = []
+    while True:
+        r = session.get(api_url, params=params, timeout=30)
+        r.raise_for_status()
+        data = r.json()
+        # print(f"get_category_subMembers: data: {data}")
+        members = data.get("query", {}).get("categorymembers", [])
+        for m in members:
+            titles.append(m["title"])
+        if "continue" in data:
+            params.update(data["continue"])
+        else:
+            break
+    return titles
+
+
+@task
 def get_journal_members(api_url: str, session, category_title: str = "Category:Journal") -> List[str]:
     params = {"action":"query","list":"categorymembers","cmtitle":category_title, "cmlimit":"max","format":"json"}
     titles: List[str] = []
