@@ -60,8 +60,8 @@ def get_category_subMembers(api_url: str, session, category_title: str) -> List[
     return titles
 
 @task
-def get_category_subMembers(api_url: str, session, category_title: str) -> List[str]:
-    params = {"action":"query","list":"categorymembers","cmtitle":category_title, "cmtype":"subcat", "cmlimit":"max","format":"json"}
+def get_category_members(api_url: str, session, category_title: str) -> List[str]:
+    params = {"action":"query","list":"categorymembers","cmtitle":category_title, "cmlimit":"max","format":"json"}
     titles: List[str] = []
     while True:
         r = session.get(api_url, params=params, timeout=30)
