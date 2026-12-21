@@ -278,6 +278,59 @@ Output:
     return prompt.strip()
 
 
+def build_organization_ror_details_prompt(text: str, context: str = "") -> str:
+    context = (context or "").strip()
+    context_block = f"\n\nContext:\n{context}" if context else ""
+
+    prompt = f"""
+You are an information extraction system.
+
+Task:
+Find the details of the research organization given in the input, using its record in the Research Organization Registry (ROR).
+
+Rules:
+1. Use only information from the ROR record of the organization that best matches the input name and any location given.
+2. The input may be followed by optional Context text (for example an address, department, event description, or publication). Use the context only to decide which organization the input refers to when the name is abbreviated, ambiguous, or shared by several organizations. Never take field values from the context.
+3. Choose the ROR record whose name and location agree best with both the input and the context. If the input and context still do not single out one organization, return null and [] for every field.
+4. "full_title" is the ROR display name of the organization in English.
+5. "acronym" is the acronym listed in the record. Use null if there is none.
+6. "aliases" is a list of all alternative names listed as aliases in the record. Do not repeat the full title or the acronym there. Use [] if there are none.
+7. "city", "state" and "country" come from the location in the record, written in English. "state" is the first-level administrative division (state or province). Use null for any value not present in the record.
+8. "organization_type" is the list of types in the record, each capitalized (for example "Education", "Funder"). Use [] if there are none.
+9. Do not infer, add, or hallucinate any value that is not in the record. If no matching organization is found, return null and [] for every field.
+10. Do not include explanations, reasoning, labels, markdown, or any text outside the output.
+11. Output must be a single valid JSON object with exactly these keys: "full_title", "acronym", "aliases", "city", "state", "country", "organization_type".
+
+Examples:
+
+Input:
+Indian Institute of Technology Kharagpur West Bengal
+
+Output:
+{{"full_title": "Indian Institute of Technology Kharagpur", "acronym": "IIT KGP", "aliases": ["IIT Kharagpur"], "city": "Kharagpur", "state": "West Bengal", "country": "India", "organization_type": ["Education", "Funder"]}}
+
+Input:
+IIT
+
+Context:
+Department of Computer Science and Engineering, Kharagpur, West Bengal, India
+
+Output:
+{{"full_title": "Indian Institute of Technology Kharagpur", "acronym": "IIT KGP", "aliases": ["IIT Kharagpur"], "city": "Kharagpur", "state": "West Bengal", "country": "India", "organization_type": ["Education", "Funder"]}}
+
+Input:
+Xyzzy Quux Institute of Nowhere
+
+Output:
+{{"full_title": null, "acronym": null, "aliases": [], "city": null, "state": null, "country": null, "organization_type": []}}
+
+Input:
+{text}{context_block}
+
+Output:
+"""
+    return prompt.strip()
+
 def clean_scientific_fields(llm_api_key: str, prompt: str) -> Optional[str]:
     resp_json = call_openrouter_task(prompt, llm_api_key)
     if not resp_json:
@@ -287,7 +340,7 @@ def clean_scientific_fields(llm_api_key: str, prompt: str) -> Optional[str]:
     return text
 
 
-def call_openrouter_with_prompt(llm_api_key: str, prompt: str, model: str, max_output_tokens: int) -> Optional[str]:
+def call_openrouter_with_prompt(llm_api_key: str, prompt: str, model: str, max_output_tokens: int=2000) -> Optional[str]:
     resp_json = call_openrouter_task(prompt, llm_api_key, model=model, max_output_tokens=max_output_tokens)
     if not resp_json:
         return None

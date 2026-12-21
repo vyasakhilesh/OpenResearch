@@ -9,6 +9,7 @@ import pandas as pd
 import numpy as np
 import re
 from datetime import datetime
+from time import sleep
 from tasks.mw_api import (
     get_property_members,
     get_page_wikitext,
@@ -21,6 +22,13 @@ from tasks.utils import (
     title_case_preserve_acronyms,
     convert_wiki_categories
 )
+from tasks.llm import (
+    build_organization_ror_details_prompt, 
+    call_openrouter_with_prompt,
+    extract_json_object_from_llm
+)
+from tasks.mw_helper import find_template_block, set_multiple_params_in_template
+
  
 PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "INFO")
 # PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "DEBUG")
@@ -30,7 +38,7 @@ PROPERTY_TEMPLATES = {
     # "Has location city": ("{{city_data}}", "{{city data}}", "{{Event", "{{event"),
     # "Has location state": ("{{state_data}}", "{{state data}}", "{{Event", "{{event"),
     # "Has location country": ("{{country_data}}", "{{country data}}", "{{Event", "{{event"),
-    "Field": ("{{research_field}}", "{{research_field", "{{research field", "{{Event", "{{event"),
+    # "Field": ("{{research_field}}", "{{research_field", "{{research field", "{{Event", "{{event"),
     # "Has person": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
     # "Advises": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
     # "Contact": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
@@ -113,19 +121,19 @@ PROPERTY_TEMPLATES = {
     # "Has tutorial instructor": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
     # "Has workshop chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
     # "Has workshop co-chair": ("{{person_data}}", "{{person data}}", "{{Event", "{{event"),
-    # "Affiliation": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "Dissertation awarded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "Employed at": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "FounderOf": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "Funded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "Has host organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "Has organizer": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "Has partner organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "Has publisher": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "Has sub organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "Is funded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "Member of": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
-    # "Sub organization of": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event")
+    "Affiliation": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Dissertation awarded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Employed at": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "FounderOf": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Funded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Has host organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Has organizer": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Has partner organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Has publisher": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Has sub organization": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Is funded by": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Member of": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event"),
+    "Sub organization of": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event")
 }
 
 
@@ -312,6 +320,135 @@ def fix_category_fields_hierarchy_wikitext(api_url: str, property_name, hierarch
             logger.error("Get category Wikitext Exception for %s: %s", page_title_org, e)
             continue
 
+# fix property values using LLMs
+def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_token: str, llm_api_key: Optional[str], dry_run: bool, logger):
+    """Fill Organization template fields from ROR, preserving existing values as fallbacks."""
+
+    def template_params(template_text: str) -> Dict[str, str]:
+        params = {}
+        for line in template_text.splitlines():
+            match = re.match(r"\s*\|\s*([^=]+?)\s*=\s*(.*?)\s*$", line)
+            if match:
+                params[match.group(1).strip().casefold()] = match.group(2).strip()
+        return params
+
+    def usable_value(value) -> bool:
+        return value is not None and value != "" and value != []
+
+    def format_value(value) -> str:
+        if isinstance(value, (list, tuple)):
+            return "; ".join(str(item).strip() for item in value if item is not None and str(item).strip())
+        return str(value).strip()
+
+    def save_succeeded(result) -> bool:
+        return isinstance(result, dict) and result.get("edit", {}).get("result") == "Success"
+
+    try:
+        for org, pages in property_dict.items():
+            logger.info(f"Processing organization {org} and {pages}")
+            if not pages:
+                continue
+            referencing_pages = list(pages) if isinstance(pages, (list, tuple)) else [pages]
+            org_page_exists = page_exists(api_url, org, session)
+            wikitext = get_page_wikitext(api_url, org, session) if org_page_exists else ""
+            logger.debug(f"Wikitext: {wikitext}")
+            template = find_template_block(wikitext, "Organization")
+            existing = template_params(template[0]) if template else {}
+            context = template[0] if template else ""
+            if not context and referencing_pages:
+                reference_wikitext = get_page_wikitext(api_url, referencing_pages[0], session)
+                reference_template = find_template_block(reference_wikitext, "Organization")
+                context = reference_template[0] if reference_template else ""
+
+            if not llm_api_key or not org:
+                logger.warning("Skipping ROR lookup for %s: missing API key or organization title", org)
+                continue
+
+            prompt = build_organization_ror_details_prompt(org, context)
+            llm_output = call_openrouter_with_prompt(llm_api_key, prompt, "openai/gpt-6-luna")
+            sleep(30)
+            logger.debug("LLM output for %s: %s", org, llm_output)
+            org_data = extract_json_object_from_llm(llm_output) if llm_output else None
+            if not isinstance(org_data, dict):
+                logger.warning("No valid ROR details returned for %s", org)
+                continue
+
+            # Map the ROR response schema to the parameter names used by Organization.
+            field_sources = {
+                "Title": "full_title",
+                "Acronym": "acronym",
+                "Type": "organization_type",
+                "City": "city",
+                "State": "state",
+                "Country": "country",
+                "Aliases": "aliases",
+            }
+            organization_params = {}
+            for template_field, source_field in field_sources.items():
+                ror_value = org_data.get(source_field)
+                if usable_value(ror_value):
+                    organization_params[template_field] = format_value(ror_value)
+                elif usable_value(existing.get(template_field.casefold())):
+                    organization_params[template_field] = existing[template_field.casefold()]
+
+            if not organization_params:
+                logger.info("No organization fields to update for %s", org)
+                continue
+
+            full_title = org_data.get("full_title")
+            if not usable_value(full_title):
+                logger.info("No ROR full title returned for %s; keeping existing page references", org)
+                continue
+            full_title = format_value(full_title)
+
+            if template:
+                updated_wikitext, _, _ = set_multiple_params_in_template(
+                    wikitext, organization_params, "Organization", update_params=True
+                )
+            else:
+                template_lines = ["{{Organization"]
+                template_lines.extend(f"|{key}={value}" for key, value in organization_params.items())
+                template_lines.append("}}")
+                updated_wikitext = wikitext.rstrip() + "\n\n" + "\n".join(template_lines)
+
+            if updated_wikitext == wikitext and full_title == org:
+                logger.info("Organization template unchanged for %s", org)
+                continue
+
+            summary = f"Updated Organization details for {org} from ROR"
+            destination_exists = page_exists(api_url, full_title, session)
+            destination_wikitext = (
+                get_page_wikitext(api_url, full_title, session)
+                if destination_exists and full_title != org
+                else ""
+            )
+            if destination_wikitext and destination_wikitext not in updated_wikitext:
+                updated_wikitext = destination_wikitext.rstrip() + "\n\n" + updated_wikitext.lstrip()
+
+            if org_page_exists:
+                if dry_run:
+                    logger.info("DRY RUN: would delete %s and recreate it as %s", org, full_title)
+                    continue
+                delete_result = delete_page(api_url, org, csrf_token, session)
+                if delete_result.get("error") or "delete" not in delete_result:
+                    logger.error("Could not delete organization page %s: %s", org, delete_result)
+                    continue
+
+            if destination_exists and full_title != org:
+                result = edit_page(api_url, full_title, updated_wikitext, csrf_token, session, summary, dry_run)
+            else:
+                result = create_page(api_url, full_title, updated_wikitext, csrf_token, session, summary, dry_run)
+            if result.get("error"):
+                logger.error("Save failed for %s: %s", full_title, result["error"].get("code", result["error"]))
+                continue
+            if not save_succeeded(result):
+                logger.info("Organization page save was not confirmed for %s", full_title)
+                continue
+
+            logger.info("Created or updated Organization page at %s; referencing pages were left unchanged", full_title)
+    except Exception as e:
+        logger.error("Failed to update organization property values: %s", e)
+                    
 
 @task(name="preprocessing-openresearch-properties", description="preprocessing OpenResearch property pages using core data details")
 def preprocessing_openresearch_properties(
@@ -377,4 +514,48 @@ def preprocessing_openresearch_properties(
                 template_markers=[marker for markers in PROPERTY_TEMPLATES.values() for marker in markers[0:-2]],
             )"""
 
+    # fix organization using llm
+    organization_properties = ["Affiliation", "Dissertation awarded by", "Employed at", "FounderOf", "Funded by", "Has host organization",
+        "Has organizer", "Has partner organization", "Has publisher", "Has sub organization", "Is funded by", "Member of",
+        "Sub organization of" ]
+
+    property_dict = {}
+    for property_name in organization_properties:
+        members = get_property_members(
+            api_url, session, property_name, printouts=[property_name]
+        )
+        logger.info(
+            "Fetched %s pages for property %s; sample: %s",
+            len(members),
+            property_name,
+            members[:10],
+        )
+
+        # Map each property value to the page titles that contain it.
+        for page in members:
+            title = page.get("title", "unknown")
+            raw_values = page.get("printouts", {}).get(property_name, [])
+            values = _normalize_property_values(raw_values)
+
+            if values:
+                logger.debug("Values: %s", values)
+                for value in values:
+                    property_dict.setdefault(value, []).append(title)
+            else:
+                logger.warning(
+                    "No values found for property %s on page %s",
+                    property_name,
+                    title,
+                )
+    logger.info("Property dictionary contains %s values", len(property_dict))
+    logger.info("Property dictionary samples: %s", list(property_dict.items())[:10])    
+    fix_property_values_using_llm(api_url,
+                property_dict,
+                session,
+                csrf_token,
+                llm_api_key,
+                dry_run,
+                logger,
+                )
+            
     return True
