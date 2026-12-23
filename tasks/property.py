@@ -335,10 +335,32 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
     def usable_value(value) -> bool:
         return value is not None and value != "" and value != []
 
+    def repair_mojibake(value: str) -> str:
+        """Repair common UTF-8 text that was decoded as Windows-1252."""
+        def corruption_score(text: str) -> int:
+            return sum(text.count(marker) for marker in ("Ã", "Â", "â€", "ðŸ"))
+
+        repaired = value
+        for _ in range(2):
+            if not corruption_score(repaired):
+                break
+            try:
+                candidate = repaired.encode("cp1252").decode("utf-8")
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                break
+            if corruption_score(candidate) >= corruption_score(repaired):
+                break
+            repaired = candidate
+        return repaired
+
     def format_value(value) -> str:
         if isinstance(value, (list, tuple)):
-            return "; ".join(str(item).strip() for item in value if item is not None and str(item).strip())
-        return str(value).strip()
+            return "; ".join(
+                repair_mojibake(str(item).strip())
+                for item in value
+                if item is not None and str(item).strip()
+            )
+        return repair_mojibake(str(value).strip())
 
     def save_succeeded(result) -> bool:
         return isinstance(result, dict) and result.get("edit", {}).get("result") == "Success"
@@ -373,6 +395,9 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
                 logger.warning("No valid ROR details returned for %s", org)
                 continue
 
+            if org_data.get("confidence") < 0.8:
+                continue
+
             # Map the ROR response schema to the parameter names used by Organization.
             field_sources = {
                 "Title": "full_title",
@@ -389,7 +414,7 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
                 if usable_value(ror_value):
                     organization_params[template_field] = format_value(ror_value)
                 elif usable_value(existing.get(template_field.casefold())):
-                    organization_params[template_field] = existing[template_field.casefold()]
+                    organization_params[template_field] = format_value(existing[template_field.casefold()])
 
             if not organization_params:
                 logger.info("No organization fields to update for %s", org)
@@ -417,35 +442,74 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
 
             summary = f"Updated Organization details for {org} from ROR"
             destination_exists = page_exists(api_url, full_title, session)
-            destination_wikitext = (
-                get_page_wikitext(api_url, full_title, session)
-                if destination_exists and full_title != org
-                else ""
-            )
-            if destination_wikitext and destination_wikitext not in updated_wikitext:
-                updated_wikitext = destination_wikitext.rstrip() + "\n\n" + updated_wikitext.lstrip()
-
             if org_page_exists:
+                destination_wikitext = (
+                    get_page_wikitext(api_url, full_title, session)
+                    if destination_exists and full_title != org
+                    else ""
+                )
+                if destination_wikitext and destination_wikitext not in updated_wikitext:
+                    updated_wikitext = destination_wikitext.rstrip() + "\n\n" + updated_wikitext.lstrip()
+
+                target_title = full_title
                 if dry_run:
-                    logger.info("DRY RUN: would delete %s and recreate it as %s", org, full_title)
+                    logger.info("DRY RUN: would delete %s and recreate it as %s", org, target_title)
                     continue
                 delete_result = delete_page(api_url, org, csrf_token, session)
                 if delete_result.get("error") or "delete" not in delete_result:
                     logger.error("Could not delete organization page %s: %s", org, delete_result)
                     continue
-
-            if destination_exists and full_title != org:
-                result = edit_page(api_url, full_title, updated_wikitext, csrf_token, session, summary, dry_run)
+                if destination_exists and full_title != org:
+                    result = edit_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
+                else:
+                    result = create_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
+            elif destination_exists:
+                target_title = full_title
+                destination_wikitext = get_page_wikitext(api_url, target_title, session)
+                if destination_wikitext:
+                    destination_template = find_template_block(destination_wikitext, "Organization")
+                    if destination_template:
+                        updated_wikitext, _, _ = set_multiple_params_in_template(
+                            destination_wikitext, organization_params, "Organization", update_params=True
+                        )
+                    else:
+                        updated_wikitext = destination_wikitext.rstrip() + "\n\n" + updated_wikitext
+                result = edit_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
             else:
-                result = create_page(api_url, full_title, updated_wikitext, csrf_token, session, summary, dry_run)
+                target_title = full_title
+                result = create_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
             if result.get("error"):
-                logger.error("Save failed for %s: %s", full_title, result["error"].get("code", result["error"]))
+                logger.error("Save failed for %s: %s", target_title, result["error"].get("code", result["error"]))
                 continue
             if not save_succeeded(result):
-                logger.info("Organization page save was not confirmed for %s", full_title)
+                logger.info("Organization page save was not confirmed for %s", target_title)
                 continue
 
-            logger.info("Created or updated Organization page at %s; referencing pages were left unchanged", full_title)
+            logger.info("Created or updated Organization page at %s", target_title)
+            for reference_page in dict.fromkeys(referencing_pages):
+                if reference_page in {org, target_title}:
+                    continue
+                reference_wikitext = get_page_wikitext(api_url, reference_page, session)
+                replaced_wikitext = reference_wikitext.replace(org, full_title)
+                if replaced_wikitext == reference_wikitext:
+                    continue
+                reference_result = edit_page(
+                    api_url,
+                    reference_page,
+                    replaced_wikitext,
+                    csrf_token,
+                    session,
+                    f"Replaced organization name {org} with {full_title}",
+                    dry_run,
+                )
+                if reference_result.get("error"):
+                    logger.error(
+                        "Failed to replace organization name on %s: %s",
+                        reference_page,
+                        reference_result["error"].get("code", reference_result["error"]),
+                    )
+                else:
+                    logger.info("Replaced organization name on %s", reference_page)
     except Exception as e:
         logger.error("Failed to update organization property values: %s", e)
                     

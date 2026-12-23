@@ -286,20 +286,25 @@ def build_organization_ror_details_prompt(text: str, context: str = "") -> str:
 You are an information extraction system.
 
 Task:
-Find the details of the research organization given in the input, using its record in the Research Organization Registry (ROR).
+Find the details of the research organization given in the input, using its record in the Research Organization Registry (ROR), and give a confidence score for the match.
 
 Rules:
 1. Use only information from the ROR record of the organization that best matches the input name and any location given.
 2. The input may be followed by optional Context text (for example an address, department, event description, or publication). Use the context only to decide which organization the input refers to when the name is abbreviated, ambiguous, or shared by several organizations. Never take field values from the context.
-3. Choose the ROR record whose name and location agree best with both the input and the context. If the input and context still do not single out one organization, return null and [] for every field.
+3. Choose the ROR record whose name and location agree best with both the input and the context. If the input and context still do not single out one organization, return null and [] for every field and a confidence of 0.0.
 4. "full_title" is the ROR display name of the organization in English.
 5. "acronym" is the acronym listed in the record. Use null if there is none.
 6. "aliases" is a list of all alternative names listed as aliases in the record. Do not repeat the full title or the acronym there. Use [] if there are none.
 7. "city", "state" and "country" come from the location in the record, written in English. "state" is the first-level administrative division (state or province). Use null for any value not present in the record.
 8. "organization_type" is the list of types in the record, each capitalized (for example "Education", "Funder"). Use [] if there are none.
-9. Do not infer, add, or hallucinate any value that is not in the record. If no matching organization is found, return null and [] for every field.
-10. Do not include explanations, reasoning, labels, markdown, or any text outside the output.
-11. Output must be a single valid JSON object with exactly these keys: "full_title", "acronym", "aliases", "city", "state", "country", "organization_type".
+9. "confidence" is a number between 0.00 and 1.00 that reflects how sure you are that the chosen ROR record is the organization the input refers to. Base it on how well the input and context identify the record, not on how complete the record is:
+   - 0.90 to 1.00: the input matches the ROR display name, an acronym, or an alias exactly or almost exactly, and any location given agrees with the record.
+   - 0.70 to 0.89: the match relies on an abbreviation, an alias, or a partial name, and the context or location supports it, or one record is clearly the best among a few similar ones.
+   - 0.50 to 0.69: the record is a plausible best match, but similar organizations exist or the context and location give weak support.
+10. If your confidence would be below 0.50, treat the organization as not found: return null and [] for every field and a confidence of 0.0.
+11. Do not infer, add, or hallucinate any value that is not in the record. If no matching organization is found, return null and [] for every field and a confidence of 0.0.
+12. Do not include explanations, reasoning, labels, markdown, or any text outside the output.
+13. Output must be a single valid JSON object with exactly these keys: "full_title", "acronym", "aliases", "city", "state", "country", "organization_type", "confidence".
 
 Examples:
 
@@ -307,7 +312,7 @@ Input:
 Indian Institute of Technology Kharagpur West Bengal
 
 Output:
-{{"full_title": "Indian Institute of Technology Kharagpur", "acronym": "IIT KGP", "aliases": ["IIT Kharagpur"], "city": "Kharagpur", "state": "West Bengal", "country": "India", "organization_type": ["Education", "Funder"]}}
+{{"full_title": "Indian Institute of Technology Kharagpur", "acronym": "IIT KGP", "aliases": ["IIT Kharagpur"], "city": "Kharagpur", "state": "West Bengal", "country": "India", "organization_type": ["Education", "Funder"], "confidence": 0.98}}
 
 Input:
 IIT
@@ -316,13 +321,19 @@ Context:
 Department of Computer Science and Engineering, Kharagpur, West Bengal, India
 
 Output:
-{{"full_title": "Indian Institute of Technology Kharagpur", "acronym": "IIT KGP", "aliases": ["IIT Kharagpur"], "city": "Kharagpur", "state": "West Bengal", "country": "India", "organization_type": ["Education", "Funder"]}}
+{{"full_title": "Indian Institute of Technology Kharagpur", "acronym": "IIT KGP", "aliases": ["IIT Kharagpur"], "city": "Kharagpur", "state": "West Bengal", "country": "India", "organization_type": ["Education", "Funder"], "confidence": 0.85}}
+
+Input:
+IIT
+
+Output:
+{{"full_title": null, "acronym": null, "aliases": [], "city": null, "state": null, "country": null, "organization_type": [], "confidence": 0.0}}
 
 Input:
 Xyzzy Quux Institute of Nowhere
 
 Output:
-{{"full_title": null, "acronym": null, "aliases": [], "city": null, "state": null, "country": null, "organization_type": []}}
+{{"full_title": null, "acronym": null, "aliases": [], "city": null, "state": null, "country": null, "organization_type": [], "confidence": 0.0}}
 
 Input:
 {text}{context_block}
