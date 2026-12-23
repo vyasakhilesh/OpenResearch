@@ -137,6 +137,22 @@ PROPERTY_TEMPLATES = {
     "Sub organization of": ("{{organization_data}}", "{{organization data}}", "{{Event", "{{event")
 }
 
+ORGANIZATION_PROPERTIES = [
+    "Affiliation",
+    "Dissertation awarded by",
+    "Employed at",
+    "FounderOf",
+    "Funded by",
+    "Has host organization",
+    "Has organizer",
+    "Has partner organization",
+    "Has publisher",
+    "Has sub organization",
+    "Is funded by",
+    "Member of",
+    "Sub organization of",
+]
+
 
 def _normalize_property_values(values):
     normalized = []
@@ -337,21 +353,29 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
         return value is not None and value != "" and value != []
 
     def repair_mojibake(value: str) -> str:
-        """Repair common UTF-8 text that was decoded as Windows-1252."""
+        """Repair UTF-8 text that was mistakenly decoded as Latin-1 or Windows-1252."""
         def corruption_score(text: str) -> int:
-            return sum(text.count(marker) for marker in ("Ã", "Â", "â€", "ðŸ"))
+            markers = sum(text.count(marker) for marker in ("Ã", "Â", "â", "ðŸ"))
+            c1_controls = sum(1 for char in text if 0x80 <= ord(char) <= 0x9F)
+            return markers + c1_controls
 
         repaired = value
         for _ in range(2):
             if not corruption_score(repaired):
                 break
-            try:
-                candidate = repaired.encode("cp1252").decode("utf-8")
-            except (UnicodeEncodeError, UnicodeDecodeError):
+            candidates = []
+            for encoding in ("latin-1", "cp1252"):
+                try:
+                    candidates.append(repaired.encode(encoding).decode("utf-8"))
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    continue
+            improved_candidates = [
+                candidate for candidate in candidates
+                if corruption_score(candidate) < corruption_score(repaired)
+            ]
+            if not improved_candidates:
                 break
-            if corruption_score(candidate) >= corruption_score(repaired):
-                break
-            repaired = candidate
+            repaired = min(improved_candidates, key=corruption_score)
         return repaired
 
     def format_value(value) -> str:
@@ -365,6 +389,27 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
 
     def save_succeeded(result) -> bool:
         return isinstance(result, dict) and result.get("edit", {}).get("result") == "Success"
+
+    def replace_organization_property_values(wikitext: str, old_title: str, new_title: str) -> str:
+        property_names = "|".join(
+            r"\s*".join(re.escape(part) for part in name.split())
+            for name in ORGANIZATION_PROPERTIES
+        )
+        pattern = re.compile(
+            rf"(\|\s*(?:{property_names})\s*=\s*)([^|\n]*)",
+            re.IGNORECASE,
+        )
+
+        def normalize_title(title: str) -> str:
+            return re.sub(r"\s+", " ", title.replace("_", " ").strip()).casefold()
+
+        def replace_match(match):
+            value = match.group(2)
+            if normalize_title(value) != normalize_title(old_title):
+                return match.group(0)
+            return f"{match.group(1)}{new_title}"
+
+        return pattern.sub(replace_match, wikitext)
 
     try:
         ordered_property_dict = OrderedDict(
@@ -501,7 +546,7 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
                 if reference_page in {org, target_title}:
                     continue
                 reference_wikitext = get_page_wikitext(api_url, reference_page, session)
-                replaced_wikitext = reference_wikitext.replace(org, full_title)
+                replaced_wikitext = replace_organization_property_values(reference_wikitext, org, full_title)
                 if replaced_wikitext == reference_wikitext:
                     continue
                 reference_result = edit_page(
@@ -510,7 +555,7 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
                     replaced_wikitext,
                     csrf_token,
                     session,
-                    f"Replaced organization name {org} with {full_title}",
+                    f"Updated organization property values from {org} to {full_title}",
                     dry_run,
                 )
                 if reference_result.get("error"):
@@ -590,9 +635,7 @@ def preprocessing_openresearch_properties(
             )"""
 
     # fix organization using llm
-    organization_properties = ["Affiliation", "Dissertation awarded by", "Employed at", "FounderOf", "Funded by", "Has host organization",
-        "Has organizer", "Has partner organization", "Has publisher", "Has sub organization", "Is funded by", "Member of",
-        "Sub organization of" ]
+    organization_properties = ORGANIZATION_PROPERTIES
 
     property_dict = {}
     for property_name in organization_properties:
