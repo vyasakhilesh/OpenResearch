@@ -1,4 +1,5 @@
 from time import time
+from collections import OrderedDict
 from prefect import flow, get_run_logger
 from tasks.mw_auth import login_and_get_csrf
 from prefect import task
@@ -366,8 +367,18 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
         return isinstance(result, dict) and result.get("edit", {}).get("result") == "Success"
 
     try:
-        for org, pages in property_dict.items():
-            logger.info(f"Processing organization {org} and {pages}")
+        ordered_property_dict = OrderedDict(
+            sorted(property_dict.items(), key=lambda item: str(item[0]).casefold())
+        )
+        total_organizations = len(ordered_property_dict)
+        for index, (org, pages) in enumerate(ordered_property_dict.items(), start=1):
+            logger.info(
+                "Processing organization %s/%s: %s and pages %s",
+                index,
+                total_organizations,
+                org,
+                pages,
+            )
             if not pages:
                 continue
             referencing_pages = list(pages) if isinstance(pages, (list, tuple)) else [pages]
