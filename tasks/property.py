@@ -411,6 +411,40 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
 
         return pattern.sub(replace_match, wikitext)
 
+    def normalize_organization_page(wikitext: str, params: dict, source_url) -> str:
+        """Keep one Organization template, data marker, and source entry."""
+        template_lines = ["{{Organization"]
+        template_lines.extend(f"|{key}={value}" for key, value in params.items())
+        template_lines.append("}}")
+        organization_template = "\n".join(template_lines)
+
+        remaining = wikitext or ""
+        while True:
+            template = find_template_block(remaining, "Organization")
+            if not template:
+                break
+            _, start, end = template
+            remaining = remaining[:start] + remaining[end:]
+
+        remaining = re.sub(
+            r"\{\{\s*organization_data\s*\}\}",
+            "",
+            remaining,
+            flags=re.IGNORECASE,
+        )
+        remaining = re.sub(
+            r"(?ims)^\s*==\s*Source List\s*==\s*.*?(?=^\s*==|\Z)",
+            "",
+            remaining,
+        ).strip()
+
+        parts = [organization_template, "{{organization_data}}"]
+        if usable_value(source_url):
+            parts.extend(["== Source List ==", format_value(source_url)])
+        if remaining:
+            parts.append(remaining)
+        return "\n\n".join(parts)
+
     try:
         ordered_property_dict = OrderedDict(
             sorted(property_dict.items(), key=lambda item: str(item[0]).casefold())
@@ -505,33 +539,10 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
                 organization_lines.append("}}")
                 updated_wikitext = "\n".join(organization_lines)
 
-            organization_template = find_template_block(updated_wikitext, "Organization")
-            if organization_template:
-                _, _, organization_end = organization_template
-                additions = []
-                if not re.search(r"\{\{\s*organization_data\s*\}\}", updated_wikitext, re.IGNORECASE):
-                    additions.append("{{organization_data}}")
-
-                source_url = org_data.get("source_url")
-                if usable_value(source_url):
-                    source_url = format_value(source_url)
-                    remaining_wikitext = updated_wikitext[organization_end:]
-                    source_section = re.search(
-                        r"==\s*Source List\s*==(.*?)(?=\n==|\Z)",
-                        remaining_wikitext,
-                        re.IGNORECASE | re.DOTALL,
-                    )
-                    if not source_section or source_url not in source_section.group(1):
-                        additions.extend(["== Source List ==", source_url])
-
-                if additions:
-                    suffix = "\n\n".join(additions)
-                    updated_wikitext = (
-                        updated_wikitext[:organization_end]
-                        + "\n\n"
-                        + suffix
-                        + updated_wikitext[organization_end:]
-                    )
+            source_url = org_data.get("source_url")
+            updated_wikitext = normalize_organization_page(
+                updated_wikitext, organization_params, source_url
+            )
 
             if updated_wikitext == wikitext and full_title == org:
                 logger.info("Organization template unchanged for %s", org)
@@ -545,8 +556,10 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
                     if destination_exists and full_title != org
                     else ""
                 )
-                if destination_wikitext and destination_wikitext not in updated_wikitext:
-                    updated_wikitext = destination_wikitext.rstrip() + "\n\n" + updated_wikitext.lstrip()
+                if destination_wikitext:
+                    updated_wikitext = normalize_organization_page(
+                        destination_wikitext, organization_params, source_url
+                    )
 
                 target_title = full_title
                 if dry_run:
@@ -575,13 +588,9 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
                 target_title = full_title
                 destination_wikitext = get_page_wikitext(api_url, target_title, session)
                 if destination_wikitext:
-                    destination_template = find_template_block(destination_wikitext, "Organization")
-                    if destination_template:
-                        updated_wikitext, _, _ = set_multiple_params_in_template(
-                            destination_wikitext, organization_params, "Organization", update_params=True
-                        )
-                    else:
-                        updated_wikitext = destination_wikitext.rstrip() + "\n\n" + updated_wikitext
+                    updated_wikitext = normalize_organization_page(
+                        destination_wikitext, organization_params, source_url
+                    )
                 result = edit_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
             else:
                 target_title = full_title
