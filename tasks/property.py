@@ -492,6 +492,22 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
                 template_lines.append("}}")
                 updated_wikitext = wikitext.rstrip() + "\n\n" + "\n".join(template_lines)
 
+            has_event_content = bool(
+                find_template_block(wikitext, "Event")
+                or find_template_block(wikitext, "Event series")
+            )
+            if has_event_content and full_title != org:
+                organization_lines = ["{{Organization"]
+                organization_lines.extend(
+                    f"|{key}={value}" for key, value in organization_params.items()
+                )
+                organization_lines.append("}}")
+                organization_lines.extend(["", "{{organization_data}}"])
+                source_url = org_data.get("source_url")
+                if usable_value(source_url):
+                    organization_lines.extend(["", "== Source List ==", format_value(source_url)])
+                updated_wikitext = "\n".join(organization_lines)
+
             if updated_wikitext == wikitext and full_title == org:
                 logger.info("Organization template unchanged for %s", org)
                 continue
@@ -509,13 +525,24 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
 
                 target_title = full_title
                 if dry_run:
-                    logger.info("DRY RUN: would delete %s and recreate it as %s", org, target_title)
+                    logger.info("DRY RUN: would update organization page %s", target_title)
                     continue
-                delete_result = delete_page(api_url, org, csrf_token, session)
-                if delete_result.get("error") or "delete" not in delete_result:
-                    logger.error("Could not delete organization page %s: %s", org, delete_result)
-                    continue
-                if destination_exists and full_title != org:
+                should_delete_old_page = (
+                    full_title != org
+                    and updated_wikitext != wikitext
+                    and not has_event_content
+                )
+                if has_event_content:
+                    logger.info(
+                        "Keeping organization page %s because it contains an Event or Event series template",
+                        org,
+                    )
+                elif should_delete_old_page:
+                    delete_result = delete_page(api_url, org, csrf_token, session)
+                    if delete_result.get("error") or "delete" not in delete_result:
+                        logger.error("Could not delete organization page %s: %s", org, delete_result)
+                        continue
+                if destination_exists or full_title == org:
                     result = edit_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
                 else:
                     result = create_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
