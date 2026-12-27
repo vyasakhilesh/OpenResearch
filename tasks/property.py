@@ -496,17 +496,42 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
                 find_template_block(wikitext, "Event")
                 or find_template_block(wikitext, "Event series")
             )
+            
             if has_event_content and full_title != org:
                 organization_lines = ["{{Organization"]
                 organization_lines.extend(
                     f"|{key}={value}" for key, value in organization_params.items()
                 )
                 organization_lines.append("}}")
-                organization_lines.extend(["", "{{organization_data}}"])
+                updated_wikitext = "\n".join(organization_lines)
+
+            organization_template = find_template_block(updated_wikitext, "Organization")
+            if organization_template:
+                _, _, organization_end = organization_template
+                additions = []
+                if not re.search(r"\{\{\s*organization_data\s*\}\}", updated_wikitext, re.IGNORECASE):
+                    additions.append("{{organization_data}}")
+
                 source_url = org_data.get("source_url")
                 if usable_value(source_url):
-                    organization_lines.extend(["", "== Source List ==", format_value(source_url)])
-                updated_wikitext = "\n".join(organization_lines)
+                    source_url = format_value(source_url)
+                    remaining_wikitext = updated_wikitext[organization_end:]
+                    source_section = re.search(
+                        r"==\s*Source List\s*==(.*?)(?=\n==|\Z)",
+                        remaining_wikitext,
+                        re.IGNORECASE | re.DOTALL,
+                    )
+                    if not source_section or source_url not in source_section.group(1):
+                        additions.extend(["== Source List ==", source_url])
+
+                if additions:
+                    suffix = "\n\n".join(additions)
+                    updated_wikitext = (
+                        updated_wikitext[:organization_end]
+                        + "\n\n"
+                        + suffix
+                        + updated_wikitext[organization_end:]
+                    )
 
             if updated_wikitext == wikitext and full_title == org:
                 logger.info("Organization template unchanged for %s", org)
