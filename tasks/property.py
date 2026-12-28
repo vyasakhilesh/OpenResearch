@@ -35,7 +35,7 @@ from tasks.mw_helper import find_template_block, set_multiple_params_in_template
 PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "INFO")
 ORGANIZATION_LLM_RESPONSES_PATH = os.environ.get(
     "ORGANIZATION_LLM_RESPONSES_PATH",
-    "/app/data/tmp/organization_llm_responses.json",
+    "./data/tmp/organization_llm_responses.json",
 )
 # PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "DEBUG")
 
