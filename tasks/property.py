@@ -6,6 +6,7 @@ from prefect import task
 from typing import List, Dict, Optional
 import os
 import json
+import tempfile
 import pandas as pd
 import numpy as np
 import re
@@ -32,6 +33,10 @@ from tasks.mw_helper import find_template_block, set_multiple_params_in_template
 
  
 PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "INFO")
+ORGANIZATION_LLM_RESPONSES_PATH = os.environ.get(
+    "ORGANIZATION_LLM_RESPONSES_PATH",
+    "/app/data/tmp/organization_llm_responses.json",
+)
 # PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "DEBUG")
 
 
@@ -338,6 +343,83 @@ def fix_category_fields_hierarchy_wikitext(api_url: str, property_name, hierarch
             continue
 
 # fix property values using LLMs
+def process_organization_llm_response(
+    old_title: str,
+    parsed_fields,
+    reference_pages,
+    response_path: str = ORGANIZATION_LLM_RESPONSES_PATH,
+) -> bool:
+    """Atomically save one organization's complete LLM result; return False if already saved."""
+    response_path = os.fspath(response_path)
+    directory = os.path.dirname(response_path) or "."
+    os.makedirs(directory, exist_ok=True)
+
+    records = {"organizations": []}
+    if os.path.exists(response_path):
+        with open(response_path, "r", encoding="utf-8") as response_file:
+            records = json.load(response_file)
+        if not isinstance(records, dict) or not isinstance(records.get("organizations"), list):
+            raise ValueError(f"Invalid organization response log structure: {response_path}")
+
+    organizations = records["organizations"]
+    if any(
+        isinstance(record, dict) and record.get("old_title") == old_title
+        for record in organizations
+    ):
+        return False
+
+    organizations.append({
+        "old_title": old_title,
+        "llm_fields": parsed_fields,
+        "reference_pages": list(dict.fromkeys(reference_pages)),
+    })
+
+    # Write beside the destination, then atomically replace it. A kill during the
+    # write can leave only a disposable temporary file, never a partial JSON file.
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=directory,
+            prefix=f".{os.path.basename(response_path)}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temp_file:
+            temp_path = temp_file.name
+            json.dump(records, temp_file, ensure_ascii=False, indent=2)
+            temp_file.write("\n")
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+        os.replace(temp_path, response_path)
+        temp_path = None
+        # Persist the rename across a host crash on filesystems that support it.
+        directory_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            os.unlink(temp_path)
+    return True
+
+
+def _load_processed_organization_titles(response_path: str = ORGANIZATION_LLM_RESPONSES_PATH):
+    """Return old organization titles already present in the durable response log."""
+    if not os.path.exists(response_path):
+        return set()
+    with open(response_path, "r", encoding="utf-8") as response_file:
+        records = json.load(response_file)
+    if not isinstance(records, dict) or not isinstance(records.get("organizations"), list):
+        raise ValueError(f"Invalid organization response log structure: {response_path}")
+    return {
+        record["old_title"]
+        for record in records["organizations"]
+        if isinstance(record, dict) and isinstance(record.get("old_title"), str)
+    }
+
+
 def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_token: str, llm_api_key: Optional[str], dry_run: bool, logger):
     """Fill Organization template fields from ROR, preserving existing values as fallbacks."""
 
@@ -450,6 +532,7 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
             sorted(property_dict.items(), key=lambda item: str(item[0]).casefold())
         )
         total_organizations = len(ordered_property_dict)
+        processed_organizations = _load_processed_organization_titles()
         for index, (org, pages) in enumerate(ordered_property_dict.items(), start=1):
             logger.info(
                 "Processing organization %s/%s: %s and pages %s",
@@ -458,6 +541,9 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
                 org,
                 pages,
             )
+            if org in processed_organizations:
+                logger.info("Skipping organization already in LLM response log: %s", org)
+                continue
             if not pages:
                 continue
             referencing_pages = list(pages) if isinstance(pages, (list, tuple)) else [pages]
@@ -481,6 +567,13 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
             sleep(30)
             logger.debug("LLM output for %s: %s", org, llm_output)
             org_data = extract_json_object_from_llm(llm_output) if llm_output else None
+            if llm_output:
+                process_organization_llm_response(
+                    old_title=org,
+                    parsed_fields=org_data,
+                    reference_pages=referencing_pages,
+                )
+                processed_organizations.add(org)
             if not isinstance(org_data, dict):
                 logger.warning("No valid ROR details returned for %s", org)
                 continue
