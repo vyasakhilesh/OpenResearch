@@ -143,19 +143,19 @@ PROPERTY_TEMPLATES = {
 }
 
 ORGANIZATION_PROPERTIES = [
-    "Affiliation",
-    "Dissertation awarded by",
-    "Employed at",
-    "FounderOf",
-    "Funded by",
+   # "Affiliation",
+   # "Dissertation awarded by",
+   # "Employed at",
+   # "FounderOf",
+   # "Funded by",
     "Has host organization",
     "Has organizer",
     "Has partner organization",
     "Has publisher",
     "Has sub organization",
-    "Is funded by",
-    "Member of",
-    "Sub organization of",
+   # "Is funded by",
+   # "Member of",
+   # "Sub organization of",
 ]
 
 
@@ -406,18 +406,26 @@ def process_organization_llm_response(
 
 
 def _load_processed_organization_titles(response_path: str = ORGANIZATION_LLM_RESPONSES_PATH):
-    """Return old organization titles already present in the durable response log."""
+    """Return original and resolved organization titles already in the response log."""
     if not os.path.exists(response_path):
         return set()
     with open(response_path, "r", encoding="utf-8") as response_file:
         records = json.load(response_file)
     if not isinstance(records, dict) or not isinstance(records.get("organizations"), list):
         raise ValueError(f"Invalid organization response log structure: {response_path}")
-    return {
-        record["old_title"]
-        for record in records["organizations"]
-        if isinstance(record, dict) and isinstance(record.get("old_title"), str)
-    }
+    processed_titles = set()
+    for record in records["organizations"]:
+        if not isinstance(record, dict):
+            continue
+        old_title = record.get("old_title")
+        if isinstance(old_title, str):
+            processed_titles.add(old_title)
+        llm_fields = record.get("llm_fields")
+        if isinstance(llm_fields, dict):
+            new_title = llm_fields.get("full_title")
+            if isinstance(new_title, str):
+                processed_titles.add(new_title)
+    return processed_titles
 
 
 def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_token: str, llm_api_key: Optional[str], dry_run: bool, logger):
