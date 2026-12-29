@@ -437,7 +437,8 @@ def fix_property_values_using_llm(
     llm_api_key: Optional[str],
     dry_run: bool,
     logger,
-    max_organizations: Optional[int] = 100,
+    max_organizations: Optional[int] = None,
+    batch_size: int = 100,
 ):
     """Fill Organization template fields from ROR, preserving existing values as fallbacks."""
 
@@ -546,6 +547,8 @@ def fix_property_values_using_llm(
         return "\n\n".join(parts)
 
     try:
+        if batch_size < 1:
+            raise ValueError("batch_size must be at least 1")
         ordered_property_dict = OrderedDict(
             sorted(property_dict.items(), key=lambda item: str(item[0]).casefold())
         )
@@ -562,7 +565,7 @@ def fix_property_values_using_llm(
         total_organizations = len(ordered_property_dict)
         processed_organizations = _load_processed_organization_titles()
 
-        # Gather each organization's current context before submitting one batch.
+        # Gather each organization's current context before submitting batches.
         organization_contexts = {}
         batch_requests = []
         for org, pages in ordered_property_dict.items():
@@ -605,20 +608,36 @@ def fix_property_values_using_llm(
 
         batch_text_by_id = {}
         if batch_requests:
-            logger.info("Submitting %s organization lookups in an OpenRouter batch", len(batch_requests))
-            batch_id = submit_openrouter_batch(llm_api_key, batch_requests, "openai/gpt-6-luna")
-            batch = wait_for_openrouter_batch(llm_api_key, batch_id)
-            for result in batch.get("results", []):
-                if not isinstance(result, dict) or not result.get("custom_id"):
-                    logger.warning("Skipping OpenRouter batch result without a custom_id: %s", result)
-                    continue
-                response_body = (result.get("response") or {}).get("body")
-                if response_body is None:
-                    response_body = result.get("body")
-                if isinstance(response_body, dict):
-                    batch_text_by_id[result["custom_id"]] = extract_text_from_response_2(response_body)
-                else:
-                    logger.warning("OpenRouter batch request %s had no response body: %s", result["custom_id"], result)
+            total_batches = (len(batch_requests) + batch_size - 1) // batch_size
+            for batch_index, start in enumerate(range(0, len(batch_requests), batch_size), start=1):
+                batch_requests_chunk = batch_requests[start:start + batch_size]
+                logger.info(
+                    "Submitting organization batch %s/%s with %s requests",
+                    batch_index,
+                    total_batches,
+                    len(batch_requests_chunk),
+                )
+                batch_id = submit_openrouter_batch(
+                    llm_api_key,
+                    batch_requests_chunk,
+                    "openai/gpt-6-luna",
+                )
+                batch = wait_for_openrouter_batch(llm_api_key, batch_id)
+                for result in batch.get("results", []):
+                    if not isinstance(result, dict) or not result.get("custom_id"):
+                        logger.warning("Skipping OpenRouter batch result without a custom_id: %s", result)
+                        continue
+                    response_body = (result.get("response") or {}).get("body")
+                    if response_body is None:
+                        response_body = result.get("body")
+                    if isinstance(response_body, dict):
+                        batch_text_by_id[result["custom_id"]] = extract_text_from_response_2(response_body)
+                    else:
+                        logger.warning(
+                            "OpenRouter batch request %s had no response body: %s",
+                            result["custom_id"],
+                            result,
+                        )
 
         for index, (org, pages) in enumerate(ordered_property_dict.items(), start=1):
             logger.info(
