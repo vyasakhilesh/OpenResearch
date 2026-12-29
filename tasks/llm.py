@@ -6,9 +6,10 @@ import re
 import json
 from tasks.utils import _find_code_fence_content, _extract_balanced_braces, _clean_json_like
 import ast
-from time import sleep
+from time import monotonic, sleep
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/responses"
+OPENROUTER_BATCHES_URL = "https://openrouter.ai/api/v1/batches"
 PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "INFO")  # Set default logging level to INFO if not specified
 
 # oldmodel = openai/gpt-5.4-mini
@@ -358,4 +359,92 @@ def call_openrouter_with_prompt(llm_api_key: str, prompt: str, model: str, max_o
         return None
     text = extract_text_from_response_2(resp_json)
     return text
+
+
+def submit_openrouter_batch(
+    api_key: str,
+    requests_to_batch: List[Dict[str, Any]],
+    model: str = "mistralai/mistral-5-flash",
+) -> str:
+    """Submit Responses API requests to OpenRouter's batch API and return its ID."""
+    if not api_key:
+        raise RuntimeError("LLM API key not provided")
+    if not requests_to_batch:
+        raise ValueError("At least one request is required for an OpenRouter batch")
+
+    payload = {
+        "endpoint": "/v1/responses",
+        "model": model,
+        "requests": requests_to_batch,
+    }
+    response = requests.post(
+        OPENROUTER_BATCHES_URL,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json=payload,
+        timeout=60,
+    )
+    response.raise_for_status()
+    batch = response.json()
+    batch_id = batch.get("id") if isinstance(batch, dict) else None
+    if not batch_id:
+        raise ValueError(f"OpenRouter batch response did not include an id: {batch}")
+    return batch_id
+
+
+def wait_for_openrouter_batch(
+    api_key: str,
+    batch_id: str,
+    poll_interval_seconds: int = 10,
+    timeout_seconds: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Poll an OpenRouter batch until terminal and return its inline results."""
+    if not api_key:
+        raise RuntimeError("LLM API key not provided")
+    if not batch_id:
+        raise ValueError("batch_id is required")
+
+    headers = {"Authorization": f"Bearer {api_key}"}
+    started_at = monotonic()
+    unavailable_since = None
+    terminal_statuses = {"completed", "failed", "cancelled", "expired"}
+    while True:
+        response = requests.get(
+            f"{OPENROUTER_BATCHES_URL}/{batch_id}",
+            headers=headers,
+            timeout=60,
+        )
+        if response.status_code == 503:
+            if unavailable_since is None:
+                unavailable_since = monotonic()
+            # OpenRouter can briefly return 503 after accepting a batch while
+            # its status record is being made readable. Honor Retry-After when
+            # provided and otherwise back off, but do not retry indefinitely.
+            retry_deadline_remaining = 16 * 60 - (monotonic() - unavailable_since)
+            if retry_deadline_remaining <= 0:
+                response.raise_for_status()
+            retry_after = response.headers.get("Retry-After")
+            try:
+                delay = float(retry_after) if retry_after else min(
+                    30, max(2, poll_interval_seconds)
+                )
+            except (TypeError, ValueError):
+                delay = min(30, max(2, poll_interval_seconds))
+            sleep(max(1, min(delay, retry_deadline_remaining)))
+            continue
+        response.raise_for_status()
+        unavailable_since = None
+        batch = response.json()
+        if not isinstance(batch, dict):
+            raise ValueError(f"Invalid OpenRouter batch response for {batch_id}: {batch}")
+        status = batch.get("status")
+        if status in terminal_statuses:
+            if status != "completed":
+                raise RuntimeError(f"OpenRouter batch {batch_id} ended with status {status}: {batch}")
+            return batch
+        if timeout_seconds is not None and monotonic() - started_at >= timeout_seconds:
+            raise TimeoutError(f"Timed out waiting for OpenRouter batch {batch_id}")
+        sleep(max(1, poll_interval_seconds))
 

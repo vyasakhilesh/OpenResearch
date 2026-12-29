@@ -11,7 +11,6 @@ import pandas as pd
 import numpy as np
 import re
 from datetime import datetime
-from time import sleep
 from tasks.mw_api import (
     get_property_members,
     get_page_wikitext,
@@ -26,8 +25,10 @@ from tasks.utils import (
 )
 from tasks.llm import (
     build_organization_ror_details_prompt, 
-    call_openrouter_with_prompt,
-    extract_json_object_from_llm
+    extract_json_object_from_llm,
+    extract_text_from_response_2,
+    submit_openrouter_batch,
+    wait_for_openrouter_batch,
 )
 from tasks.mw_helper import find_template_block, set_multiple_params_in_template
 
@@ -428,7 +429,16 @@ def _load_processed_organization_titles(response_path: str = ORGANIZATION_LLM_RE
     return processed_titles
 
 
-def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_token: str, llm_api_key: Optional[str], dry_run: bool, logger):
+def fix_property_values_using_llm(
+    api_url: str,
+    property_dict,
+    session,
+    csrf_token: str,
+    llm_api_key: Optional[str],
+    dry_run: bool,
+    logger,
+    max_organizations: Optional[int] = 100,
+):
     """Fill Organization template fields from ROR, preserving existing values as fallbacks."""
 
     def template_params(template_text: str) -> Dict[str, str]:
@@ -539,8 +549,77 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
         ordered_property_dict = OrderedDict(
             sorted(property_dict.items(), key=lambda item: str(item[0]).casefold())
         )
+        if max_organizations is not None:
+            if max_organizations < 0:
+                raise ValueError("max_organizations must be non-negative or None")
+            ordered_property_dict = OrderedDict(
+                list(ordered_property_dict.items())[:max_organizations]
+            )
+            logger.info(
+                "Limiting organization processing to %s alphabetically selected entries",
+                max_organizations,
+            )
         total_organizations = len(ordered_property_dict)
         processed_organizations = _load_processed_organization_titles()
+
+        # Gather each organization's current context before submitting one batch.
+        organization_contexts = {}
+        batch_requests = []
+        for org, pages in ordered_property_dict.items():
+            if org in processed_organizations or not pages or not llm_api_key or not org:
+                continue
+            referencing_pages = list(pages) if isinstance(pages, (list, tuple)) else [pages]
+            org_page_exists = page_exists(api_url, org, session)
+            wikitext = get_page_wikitext(api_url, org, session) if org_page_exists else ""
+            template = find_template_block(wikitext, "Organization")
+            existing = template_params(template[0]) if template else {}
+            context = template[0] if template else ""
+            if not context and referencing_pages:
+                reference_wikitext = get_page_wikitext(api_url, referencing_pages[0], session)
+                reference_template = find_template_block(reference_wikitext, "Organization")
+                context = reference_template[0] if reference_template else ""
+
+            request_id = f"organization-{len(batch_requests)}"
+            prompt = build_organization_ror_details_prompt(org, context)
+            batch_requests.append({
+                "custom_id": request_id,
+                "body": {
+                    "model": "openai/gpt-6-luna",
+                    "input": prompt,
+                    "temperature": 0.1,
+                    "max_output_tokens": 2000,
+                    "tools": [{
+                        "type": "web_search",
+                        "search_context_size": "medium",
+                    }],
+                },
+            })
+            organization_contexts[org] = {
+                "request_id": request_id,
+                "referencing_pages": referencing_pages,
+                "org_page_exists": org_page_exists,
+                "wikitext": wikitext,
+                "template": template,
+                "existing": existing,
+            }
+
+        batch_text_by_id = {}
+        if batch_requests:
+            logger.info("Submitting %s organization lookups in an OpenRouter batch", len(batch_requests))
+            batch_id = submit_openrouter_batch(llm_api_key, batch_requests, "openai/gpt-6-luna")
+            batch = wait_for_openrouter_batch(llm_api_key, batch_id)
+            for result in batch.get("results", []):
+                if not isinstance(result, dict) or not result.get("custom_id"):
+                    logger.warning("Skipping OpenRouter batch result without a custom_id: %s", result)
+                    continue
+                response_body = (result.get("response") or {}).get("body")
+                if response_body is None:
+                    response_body = result.get("body")
+                if isinstance(response_body, dict):
+                    batch_text_by_id[result["custom_id"]] = extract_text_from_response_2(response_body)
+                else:
+                    logger.warning("OpenRouter batch request %s had no response body: %s", result["custom_id"], result)
+
         for index, (org, pages) in enumerate(ordered_property_dict.items(), start=1):
             logger.info(
                 "Processing organization %s/%s: %s and pages %s",
@@ -554,25 +633,17 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
                 continue
             if not pages:
                 continue
-            referencing_pages = list(pages) if isinstance(pages, (list, tuple)) else [pages]
-            org_page_exists = page_exists(api_url, org, session)
-            wikitext = get_page_wikitext(api_url, org, session) if org_page_exists else ""
-            logger.debug(f"Wikitext: {wikitext}")
-            template = find_template_block(wikitext, "Organization")
-            existing = template_params(template[0]) if template else {}
-            context = template[0] if template else ""
-            if not context and referencing_pages:
-                reference_wikitext = get_page_wikitext(api_url, referencing_pages[0], session)
-                reference_template = find_template_block(reference_wikitext, "Organization")
-                context = reference_template[0] if reference_template else ""
-
-            if not llm_api_key or not org:
-                logger.warning("Skipping ROR lookup for %s: missing API key or organization title", org)
+            org_context = organization_contexts.get(org)
+            if not org_context:
+                logger.warning("Skipping organization without a prepared batch request: %s", org)
                 continue
-
-            prompt = build_organization_ror_details_prompt(org, context)
-            llm_output = call_openrouter_with_prompt(llm_api_key, prompt, "openai/gpt-6-luna")
-            sleep(30)
+            referencing_pages = org_context["referencing_pages"]
+            org_page_exists = org_context["org_page_exists"]
+            wikitext = org_context["wikitext"]
+            logger.debug(f"Wikitext: {wikitext}")
+            template = org_context["template"]
+            existing = org_context["existing"]
+            llm_output = batch_text_by_id.get(org_context["request_id"])
             logger.debug("LLM output for %s: %s", org, llm_output)
             org_data = extract_json_object_from_llm(llm_output) if llm_output else None
             if llm_output:
@@ -586,7 +657,7 @@ def fix_property_values_using_llm(api_url: str, property_dict, session, csrf_tok
                 logger.warning("No valid ROR details returned for %s", org)
                 continue
 
-            if org_data.get("confidence") < 0.8:
+            if org_data.get("confidence") < 0.75:
                 continue
 
             # Map the ROR response schema to the parameter names used by Organization.
