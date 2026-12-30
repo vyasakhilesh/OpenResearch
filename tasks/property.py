@@ -437,8 +437,8 @@ def fix_property_values_using_llm(
     llm_api_key: Optional[str],
     dry_run: bool,
     logger,
-    max_organizations: Optional[int] = None,
-    batch_size: int = 100,
+    max_organizations: Optional[int] = 700,
+    batch_size: int = 20,
 ):
     """Fill Organization template fields from ROR, preserving existing values as fallbacks."""
 
@@ -606,40 +606,7 @@ def fix_property_values_using_llm(
                 "existing": existing,
             }
 
-        batch_text_by_id = {}
-        if batch_requests:
-            total_batches = (len(batch_requests) + batch_size - 1) // batch_size
-            for batch_index, start in enumerate(range(0, len(batch_requests), batch_size), start=1):
-                batch_requests_chunk = batch_requests[start:start + batch_size]
-                logger.info(
-                    "Submitting organization batch %s/%s with %s requests",
-                    batch_index,
-                    total_batches,
-                    len(batch_requests_chunk),
-                )
-                batch_id = submit_openrouter_batch(
-                    llm_api_key,
-                    batch_requests_chunk,
-                    "openai/gpt-6-luna",
-                )
-                batch = wait_for_openrouter_batch(llm_api_key, batch_id)
-                for result in batch.get("results", []):
-                    if not isinstance(result, dict) or not result.get("custom_id"):
-                        logger.warning("Skipping OpenRouter batch result without a custom_id: %s", result)
-                        continue
-                    response_body = (result.get("response") or {}).get("body")
-                    if response_body is None:
-                        response_body = result.get("body")
-                    if isinstance(response_body, dict):
-                        batch_text_by_id[result["custom_id"]] = extract_text_from_response_2(response_body)
-                    else:
-                        logger.warning(
-                            "OpenRouter batch request %s had no response body: %s",
-                            result["custom_id"],
-                            result,
-                        )
-
-        for index, (org, pages) in enumerate(ordered_property_dict.items(), start=1):
+        def process_organization(org, pages, index, batch_text_by_id):
             logger.info(
                 "Processing organization %s/%s: %s and pages %s",
                 index,
@@ -649,13 +616,13 @@ def fix_property_values_using_llm(
             )
             if org in processed_organizations:
                 logger.info("Skipping organization already in LLM response log: %s", org)
-                continue
+                return
             if not pages:
-                continue
+                return
             org_context = organization_contexts.get(org)
             if not org_context:
                 logger.warning("Skipping organization without a prepared batch request: %s", org)
-                continue
+                return
             referencing_pages = org_context["referencing_pages"]
             org_page_exists = org_context["org_page_exists"]
             wikitext = org_context["wikitext"]
@@ -674,10 +641,10 @@ def fix_property_values_using_llm(
                 processed_organizations.add(org)
             if not isinstance(org_data, dict):
                 logger.warning("No valid ROR details returned for %s", org)
-                continue
+                return
 
             if org_data.get("confidence") < 0.75:
-                continue
+                return
 
             # Map the ROR response schema to the parameter names used by Organization.
             field_sources = {
@@ -699,12 +666,12 @@ def fix_property_values_using_llm(
 
             if not organization_params:
                 logger.info("No organization fields to update for %s", org)
-                continue
+                return
 
             full_title = org_data.get("full_title")
             if not usable_value(full_title):
                 logger.info("No ROR full title returned for %s; keeping existing page references", org)
-                continue
+                return
             full_title = format_value(full_title)
 
             if template:
@@ -721,7 +688,7 @@ def fix_property_values_using_llm(
                 find_template_block(wikitext, "Event")
                 or find_template_block(wikitext, "Event series")
             )
-            
+
             if has_event_content and full_title != org:
                 organization_lines = ["{{Organization"]
                 organization_lines.extend(
@@ -737,7 +704,7 @@ def fix_property_values_using_llm(
 
             if updated_wikitext == wikitext and full_title == org:
                 logger.info("Organization template unchanged for %s", org)
-                continue
+                return
 
             summary = f"Updated Organization details for {org} from ROR"
             destination_exists = page_exists(api_url, full_title, session)
@@ -755,7 +722,7 @@ def fix_property_values_using_llm(
                 target_title = full_title
                 if dry_run:
                     logger.info("DRY RUN: would update organization page %s", target_title)
-                    continue
+                    return
                 should_delete_old_page = (
                     full_title != org
                     and updated_wikitext != wikitext
@@ -770,7 +737,7 @@ def fix_property_values_using_llm(
                     delete_result = delete_page(api_url, org, csrf_token, session)
                     if delete_result.get("error") or "delete" not in delete_result:
                         logger.error("Could not delete organization page %s: %s", org, delete_result)
-                        continue
+                        return
                 if destination_exists or full_title == org:
                     result = edit_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
                 else:
@@ -788,10 +755,10 @@ def fix_property_values_using_llm(
                 result = create_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
             if result.get("error"):
                 logger.error("Save failed for %s: %s", target_title, result["error"].get("code", result["error"]))
-                continue
+                return
             if not save_succeeded(result):
                 logger.info("Organization page save was not confirmed for %s", target_title)
-                continue
+                return
 
             logger.info("Created or updated Organization page at %s", target_title)
             for reference_page in dict.fromkeys(referencing_pages):
@@ -818,6 +785,59 @@ def fix_property_values_using_llm(
                     )
                 else:
                     logger.info("Replaced organization name on %s", reference_page)
+
+        if batch_requests:
+            total_batches = (len(batch_requests) + batch_size - 1) // batch_size
+            request_id_to_org = {
+                context["request_id"]: org
+                for org, context in organization_contexts.items()
+            }
+            organization_indexes = {
+                org: index
+                for index, org in enumerate(ordered_property_dict, start=1)
+            }
+            for batch_index, start in enumerate(range(0, len(batch_requests), batch_size), start=1):
+                batch_requests_chunk = batch_requests[start:start + batch_size]
+                logger.info(
+                    "Submitting organization batch %s/%s with %s requests",
+                    batch_index,
+                    total_batches,
+                    len(batch_requests_chunk),
+                )
+                batch_id = submit_openrouter_batch(
+                    llm_api_key,
+                    batch_requests_chunk,
+                    "openai/gpt-6-luna",
+                )
+                batch = wait_for_openrouter_batch(llm_api_key, batch_id)
+                batch_text_by_id = {}
+                for result in batch.get("results", []):
+                    if not isinstance(result, dict) or not result.get("custom_id"):
+                        logger.warning("Skipping OpenRouter batch result without a custom_id: %s", result)
+                        continue
+                    response_body = (result.get("response") or {}).get("body")
+                    if response_body is None:
+                        response_body = result.get("body")
+                    if isinstance(response_body, dict):
+                        batch_text_by_id[result["custom_id"]] = extract_text_from_response_2(response_body)
+                    else:
+                        logger.warning(
+                            "OpenRouter batch request %s had no response body: %s",
+                            result["custom_id"],
+                            result,
+                        )
+
+                # Apply this batch's organization and reference page edits before
+                # submitting the next batch.
+                for request in batch_requests_chunk:
+                    org = request_id_to_org.get(request["custom_id"])
+                    if org is not None:
+                        process_organization(
+                            org,
+                            ordered_property_dict[org],
+                            organization_indexes[org],
+                            batch_text_by_id,
+                        )
     except Exception as e:
         logger.error("Failed to update organization property values: %s", e)
                     
