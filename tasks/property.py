@@ -24,7 +24,7 @@ from tasks.utils import (
     convert_wiki_categories
 )
 from tasks.llm import (
-    build_organization_ror_details_prompt, 
+    build_organization_ror_details_prompt,
     extract_json_object_from_llm,
     extract_text_from_response_2,
     submit_openrouter_batch,
@@ -32,7 +32,7 @@ from tasks.llm import (
 )
 from tasks.mw_helper import find_template_block, set_multiple_params_in_template
 
- 
+
 PREFECT_LOGGING_LEVEL = os.environ.get("PREFECT_LOGGING_LEVEL", "INFO")
 ORGANIZATION_LLM_RESPONSES_PATH = os.environ.get(
     "ORGANIZATION_LLM_RESPONSES_PATH",
@@ -196,7 +196,7 @@ def clean_property_wikitext(
             page_titles.extend(values)
         else:
             logger.warning("No values found for property %s on page %s", property_name, page.get("title", "unknown"))
-    
+
     page_titles = list(set(page_titles))
     total_page_titles = len(page_titles)
     for idx, page_title in enumerate(page_titles):
@@ -205,13 +205,13 @@ def clean_property_wikitext(
             property_wikitext = get_page_wikitext(api_url, page_title, session)
             property_wikitext_org = property_wikitext
             logger.debug("Property Wikitext: %s", property_wikitext)
-            
+
             for marker in template_markers:
                 if marker in property_wikitext:
                     logger.info("Removing template marker %s from page %s", marker, page_title)
                     property_wikitext = property_wikitext.replace(f"{marker}\n", "")
                     property_wikitext = property_wikitext.replace(f"{marker}", "")
-                        
+
             if property_wikitext != property_wikitext_org:
                 summary = f"Edited {page_title} with new text {property_wikitext}"
                 res = edit_page(api_url, page_title, property_wikitext, csrf_token, session, summary, dry_run)
@@ -246,7 +246,7 @@ def fix_property_wikitext(
             page_titles.extend(values)
         else:
             logger.warning("No values found for property %s on page %s", property_name, page.get("title", "unknown"))
-    
+
     page_titles = list(set(page_titles))
     total_page_titles = len(page_titles)
     for idx, page_title in enumerate(page_titles):
@@ -255,18 +255,18 @@ def fix_property_wikitext(
             property_wikitext = get_page_wikitext(api_url, page_title, session)
             property_wikitext_org = property_wikitext
             logger.debug("Property Wikitext: %s", property_wikitext)
-            
+
             if any(marker in property_wikitext for marker in ("{{Event", "{{event")):
                property_wikitext = property_wikitext.replace(f"{template_markers[0]}", "")
-               
+
 
             if not any(marker in property_wikitext for marker in template_markers):
                 # add the expected template to the beginning of the page text
                 property_wikitext = f"{property_wikitext}\n\n{template_markers[0]}"
-                
+
             property_wikitext = re.sub(r'(?im)^\|science\|[^}\n]*}}\s*\n?', '', property_wikitext)
             property_wikitext = re.sub(r'(?im)^\|science[^}\n]*}}\s*\n?', '', property_wikitext)
-                        
+
             if property_wikitext != property_wikitext_org:
                 summary = f"Edited {page_title} with new text {property_wikitext}"
                 res = edit_page(api_url, page_title, property_wikitext, csrf_token, session, summary, dry_run)
@@ -295,15 +295,15 @@ def fix_category_fields_hierarchy_wikitext(api_url: str, property_name, hierarch
             page_titles.extend(values)
         else:
             logger.warning("No values found for property %s on page %s", property_name, page.get("title", "unknown"))
-    
+
     page_titles = list(set(page_titles))
     logger.info(f"Found {len(page_titles)} pages, e.g., {page_titles[0:50]}")
-    
+
     for idx, (key, value) in enumerate(hierarchy.items()):
         logger.info(f"Processing hierarchy {idx}:{key} -> {value}")
         try:
             page_title = 'Category:'+key
-            page_title_org = page_title                              
+            page_title_org = page_title
             page_title = 'Category:' + title_case_preserve_acronyms(page_title.replace('Category:', 'category:').split('category:', 1)[1])
             if page_title in page_titles or page_exists(api_url, page_title, session):
                 logger.info(f"Category {key} already exists, skipping creation.")
@@ -338,7 +338,7 @@ def fix_category_fields_hierarchy_wikitext(api_url: str, property_name, hierarch
                     if res.get('error'):
                             logger.error("Create result for page_title %s: result: %s", page_title, res['error']['code'])
                     else:
-                            logger.info(f"successfully create result for page_title: {page_title}")    
+                            logger.info(f"successfully create result for page_title: {page_title}")
         except Exception as e:
             logger.error("Get category Wikitext Exception for %s: %s", page_title_org, e)
             continue
@@ -429,7 +429,7 @@ def _load_processed_organization_titles(response_path: str = ORGANIZATION_LLM_RE
     return processed_titles
 
 
-def fix_property_values_using_llm(
+def fix_org_property_values_using_llm(
     api_url: str,
     property_dict,
     session,
@@ -437,7 +437,7 @@ def fix_property_values_using_llm(
     llm_api_key: Optional[str],
     dry_run: bool,
     logger,
-    max_organizations: Optional[int] = 900,
+    max_organizations: Optional[int] = 1400,
     batch_size: int = 50,
 ):
     """Fill Organization template fields from ROR, preserving existing values as fallbacks."""
@@ -456,7 +456,7 @@ def fix_property_values_using_llm(
     def repair_mojibake(value: str) -> str:
         """Repair UTF-8 text that was mistakenly decoded as Latin-1 or Windows-1252."""
         def corruption_score(text: str) -> int:
-            markers = sum(text.count(marker) for marker in ("Ã", "Â", "â", "ðŸ"))
+            markers = sum(text.count(marker) for marker in ("Ã", "Â", "Å", "â", "ðŸ"))
             c1_controls = sum(1 for char in text if 0x80 <= ord(char) <= 0x9F)
             return markers + c1_controls
 
@@ -858,7 +858,7 @@ def update_organizations_from_llm_responses(
     def repair_mojibake(value):
         """Repair UTF-8 text that was mistakenly decoded as Latin-1 or Windows-1252."""
         def corruption_score(text):
-            markers = sum(text.count(marker) for marker in ("Ã", "Â", "â", "ðŸ"))
+            markers = sum(text.count(marker) for marker in ("Ã", "Â", "Å", "â", "ðŸ"))
             c1_controls = sum(1 for char in text if 0x80 <= ord(char) <= 0x9F)
             return markers + c1_controls
 
@@ -1116,7 +1116,7 @@ def update_organizations_from_llm_responses(
     except Exception as error:
         logger.exception("Failed to load or apply organization LLM responses from %s: %s", response_path, error)
         return {"updated": 0, "skipped": 0, "failed": 1}
-                    
+
 
 @task(name="preprocessing-openresearch-properties", description="preprocessing OpenResearch property pages using core data details")
 def preprocessing_openresearch_properties(
@@ -1162,8 +1162,8 @@ def preprocessing_openresearch_properties(
         if property_name == "Field":
             members = get_property_members(api_url, session, property_name, printouts=[property_name])
             logger.info("Fetched %s pages for property %s; sample: %s", len(members), property_name, members[:10])
-            fix_category_fields_hierarchy_wikitext(api_url, property_name, hierarchy=parent_map, members=members, session=session, csrf_token=csrf_token, 
-                                                   llm_api_key=llm_api_key, dry_run=dry_run, 
+            fix_category_fields_hierarchy_wikitext(api_url, property_name, hierarchy=parent_map, members=members, session=session, csrf_token=csrf_token,
+                                                   llm_api_key=llm_api_key, dry_run=dry_run,
                                                    logger=logger, template_markers=template_markers)
     """
     """
@@ -1215,8 +1215,8 @@ def preprocessing_openresearch_properties(
                     title,
                 )
     logger.info("Property dictionary contains %s values", len(property_dict))
-    logger.info("Property dictionary samples: %s", list(property_dict.items())[:10])    
-    fix_property_values_using_llm(api_url,
+    logger.info("Property dictionary samples: %s", list(property_dict.items())[:10])
+    fix_org_property_values_using_llm(api_url,
                 property_dict,
                 session,
                 csrf_token,
@@ -1225,13 +1225,14 @@ def preprocessing_openresearch_properties(
                 logger,
                 )
 
-    """
+
+
     update_organizations_from_llm_responses(
     api_url,
     session,
     csrf_token,
     dry_run,
     logger
-)"""
-            
+)
+
     return True
