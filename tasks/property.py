@@ -437,8 +437,8 @@ def fix_property_values_using_llm(
     llm_api_key: Optional[str],
     dry_run: bool,
     logger,
-    max_organizations: Optional[int] = 700,
-    batch_size: int = 20,
+    max_organizations: Optional[int] = 900,
+    batch_size: int = 50,
 ):
     """Fill Organization template fields from ROR, preserving existing values as fallbacks."""
 
@@ -840,6 +840,282 @@ def fix_property_values_using_llm(
                         )
     except Exception as e:
         logger.error("Failed to update organization property values: %s", e)
+
+
+def update_organizations_from_llm_responses(
+    api_url: str,
+    session,
+    csrf_token: str,
+    dry_run: bool,
+    logger,
+    response_path: str = ORGANIZATION_LLM_RESPONSES_PATH,
+):
+    """Apply saved, high-confidence organization results to organization and reference pages."""
+
+    def usable_value(value):
+        return value is not None and value != "" and value != []
+
+    def repair_mojibake(value):
+        """Repair UTF-8 text that was mistakenly decoded as Latin-1 or Windows-1252."""
+        def corruption_score(text):
+            markers = sum(text.count(marker) for marker in ("Ã", "Â", "â", "ðŸ"))
+            c1_controls = sum(1 for char in text if 0x80 <= ord(char) <= 0x9F)
+            return markers + c1_controls
+
+        repaired = value
+        for _ in range(2):
+            if not corruption_score(repaired):
+                break
+            candidates = []
+            for encoding in ("latin-1", "cp1252"):
+                try:
+                    candidates.append(repaired.encode(encoding).decode("utf-8"))
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    continue
+            improved_candidates = [
+                candidate for candidate in candidates
+                if corruption_score(candidate) < corruption_score(repaired)
+            ]
+            if not improved_candidates:
+                break
+            repaired = min(improved_candidates, key=corruption_score)
+        return repaired
+
+    def format_value(value):
+        if isinstance(value, (list, tuple)):
+            return "; ".join(
+                repair_mojibake(str(item).strip())
+                for item in value
+                if item is not None and str(item).strip()
+            )
+        return repair_mojibake(str(value).strip())
+
+    def save_succeeded(result):
+        return isinstance(result, dict) and result.get("edit", {}).get("result") == "Success"
+
+    def template_params(template_text):
+        params = {}
+        for line in template_text.splitlines():
+            match = re.match(r"\s*\|\s*([^=]+?)\s*=\s*(.*?)\s*$", line)
+            if match:
+                params[match.group(1).strip().casefold()] = match.group(2).strip()
+        return params
+
+    def normalize_organization_page(wikitext, params, source_url):
+        template_lines = ["{{Organization"]
+        template_lines.extend(f"|{key}={value}" for key, value in params.items())
+        template_lines.append("}}")
+        remaining = wikitext or ""
+        while True:
+            template = find_template_block(remaining, "Organization")
+            if not template:
+                break
+            _, start, end = template
+            remaining = remaining[:start] + remaining[end:]
+        remaining = re.sub(r"\{\{\s*organization_data\s*\}\}", "", remaining, flags=re.IGNORECASE)
+        remaining = re.sub(
+            r"(?ims)^\s*==\s*Source List\s*==\s*.*?(?=^\s*==|\Z)",
+            "",
+            remaining,
+        ).strip()
+        parts = ["\n".join(template_lines), "{{organization_data}}"]
+        if usable_value(source_url):
+            parts.extend(["== Source List ==", format_value(source_url)])
+        if remaining:
+            parts.append(remaining)
+        return "\n\n".join(parts)
+
+    def replace_organization_property_values(wikitext, old_title, new_title):
+        property_names = "|".join(
+            r"\s*".join(re.escape(part) for part in name.split())
+            for name in ORGANIZATION_PROPERTIES
+        )
+        pattern = re.compile(rf"(\|\s*(?:{property_names})\s*=\s*)([^|\n]*)", re.IGNORECASE)
+
+        def normalize_title(title):
+            return re.sub(r"\s+", " ", title.replace("_", " ").strip()).casefold()
+
+        def replace_match(match):
+            if normalize_title(match.group(2)) == normalize_title(old_title):
+                return f"{match.group(1)}{new_title}"
+            return match.group(0)
+
+        return pattern.sub(replace_match, wikitext)
+
+    try:
+        with open(response_path, "r", encoding="utf-8") as response_file:
+            records = json.load(response_file)
+        if not isinstance(records, dict) or not isinstance(records.get("organizations"), list):
+            raise ValueError(f"Invalid organization response log structure: {response_path}")
+
+        updated = 0
+        skipped = 0
+        failed = 0
+        field_sources = {
+            "Title": "full_title",
+            "Acronym": "acronym",
+            "Type": "organization_type",
+            "City": "city",
+            "State": "state",
+            "Country": "country",
+            "Aliases": "aliases",
+        }
+
+        for record in records["organizations"]:
+            if not isinstance(record, dict):
+                skipped += 1
+                continue
+            old_title = record.get("old_title")
+            org_data = record.get("llm_fields")
+            confidence = org_data.get("confidence") if isinstance(org_data, dict) else None
+            if not isinstance(old_title, str) or not isinstance(org_data, dict):
+                logger.warning("Skipping invalid organization response record: %s", record)
+                skipped += 1
+                continue
+            if not isinstance(confidence, (int, float)) or confidence < 0.75:
+                logger.info("Skipping %s because confidence is below 0.75 or missing", old_title)
+                skipped += 1
+                continue
+
+            try:
+                referencing_pages = record.get("reference_pages", [])
+                if isinstance(referencing_pages, str):
+                    referencing_pages = [referencing_pages]
+                elif not isinstance(referencing_pages, (list, tuple)):
+                    referencing_pages = []
+                referencing_pages = list(dict.fromkeys(
+                    page for page in referencing_pages if isinstance(page, str) and page
+                ))
+
+                org_page_exists = page_exists(api_url, old_title, session)
+                wikitext = get_page_wikitext(api_url, old_title, session) if org_page_exists else ""
+                template = find_template_block(wikitext, "Organization")
+                existing = template_params(template[0]) if template else {}
+                organization_params = {}
+                for template_field, source_field in field_sources.items():
+                    value = org_data.get(source_field)
+                    if usable_value(value):
+                        organization_params[template_field] = format_value(value)
+                    elif usable_value(existing.get(template_field.casefold())):
+                        organization_params[template_field] = existing[template_field.casefold()]
+
+                full_title = org_data.get("full_title")
+                if not organization_params or not usable_value(full_title):
+                    logger.warning("Skipping %s because the response has no usable organization fields/title", old_title)
+                    skipped += 1
+                    continue
+                full_title = format_value(full_title)
+                if template:
+                    updated_wikitext, _, _ = set_multiple_params_in_template(
+                        wikitext, organization_params, "Organization", update_params=True
+                    )
+                else:
+                    template_lines = ["{{Organization"]
+                    template_lines.extend(f"|{key}={value}" for key, value in organization_params.items())
+                    template_lines.append("}}")
+                    updated_wikitext = wikitext.rstrip() + "\n\n" + "\n".join(template_lines)
+
+                has_event_content = bool(
+                    find_template_block(wikitext, "Event")
+                    or find_template_block(wikitext, "Event series")
+                )
+                if has_event_content and full_title != old_title:
+                    organization_lines = ["{{Organization"]
+                    organization_lines.extend(f"|{key}={value}" for key, value in organization_params.items())
+                    organization_lines.append("}}")
+                    updated_wikitext = "\n".join(organization_lines)
+                updated_wikitext = normalize_organization_page(
+                    updated_wikitext, organization_params, org_data.get("source_url")
+                )
+
+                destination_exists = page_exists(api_url, full_title, session)
+                summary = f"Updated Organization details for {old_title} from ROR"
+                if org_page_exists:
+                    destination_wikitext = (
+                        get_page_wikitext(api_url, full_title, session)
+                        if destination_exists and full_title != old_title
+                        else ""
+                    )
+                    if destination_wikitext:
+                        updated_wikitext = normalize_organization_page(
+                            destination_wikitext, organization_params, org_data.get("source_url")
+                        )
+                    target_title = full_title
+                    if dry_run:
+                        logger.info("DRY RUN: would update organization page %s", target_title)
+                        skipped += 1
+                        continue
+                    should_delete_old_page = (
+                        full_title != old_title and updated_wikitext != wikitext and not has_event_content
+                    )
+                    if has_event_content and full_title != old_title:
+                        logger.info(
+                            "Keeping organization page %s because it contains an Event or Event series template",
+                            old_title,
+                        )
+                    elif should_delete_old_page:
+                        delete_result = delete_page(api_url, old_title, csrf_token, session)
+                        if delete_result.get("error") or "delete" not in delete_result:
+                            logger.error("Could not delete organization page %s: %s", old_title, delete_result)
+                            failed += 1
+                            continue
+                    if destination_exists or full_title == old_title:
+                        result = edit_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
+                    else:
+                        result = create_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
+                elif destination_exists:
+                    target_title = full_title
+                    destination_wikitext = get_page_wikitext(api_url, target_title, session)
+                    if destination_wikitext:
+                        updated_wikitext = normalize_organization_page(
+                            destination_wikitext, organization_params, org_data.get("source_url")
+                        )
+                    result = edit_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
+                else:
+                    target_title = full_title
+                    result = create_page(api_url, target_title, updated_wikitext, csrf_token, session, summary, dry_run)
+
+                if result.get("error") or not save_succeeded(result):
+                    logger.error("Organization page save failed or was not confirmed for %s: %s", target_title, result)
+                    failed += 1
+                    continue
+                logger.info("Created or updated Organization page at %s", target_title)
+
+                for reference_page in referencing_pages:
+                    if reference_page in {old_title, target_title}:
+                        continue
+                    reference_wikitext = get_page_wikitext(api_url, reference_page, session)
+                    replaced_wikitext = replace_organization_property_values(
+                        reference_wikitext, old_title, full_title
+                    )
+                    if replaced_wikitext == reference_wikitext:
+                        continue
+                    reference_result = edit_page(
+                        api_url,
+                        reference_page,
+                        replaced_wikitext,
+                        csrf_token,
+                        session,
+                        f"Updated organization property values from {old_title} to {full_title}",
+                        dry_run,
+                    )
+                    if reference_result.get("error"):
+                        logger.error(
+                            "Failed to replace organization name on %s: %s",
+                            reference_page,
+                            reference_result["error"].get("code", reference_result["error"]),
+                        )
+                    else:
+                        logger.info("Replaced organization name on %s", reference_page)
+                updated += 1
+            except Exception as error:
+                failed += 1
+                logger.exception("Failed to apply saved organization response for %s: %s", old_title, error)
+
+        return {"updated": updated, "skipped": skipped, "failed": failed}
+    except Exception as error:
+        logger.exception("Failed to load or apply organization LLM responses from %s: %s", response_path, error)
+        return {"updated": 0, "skipped": 0, "failed": 1}
                     
 
 @task(name="preprocessing-openresearch-properties", description="preprocessing OpenResearch property pages using core data details")
@@ -906,6 +1182,7 @@ def preprocessing_openresearch_properties(
                 template_markers=[marker for markers in PROPERTY_TEMPLATES.values() for marker in markers[0:-2]],
             )"""
 
+
     # fix organization using llm
     organization_properties = ORGANIZATION_PROPERTIES
 
@@ -947,5 +1224,14 @@ def preprocessing_openresearch_properties(
                 dry_run,
                 logger,
                 )
+
+    """
+    update_organizations_from_llm_responses(
+    api_url,
+    session,
+    csrf_token,
+    dry_run,
+    logger
+)"""
             
     return True
